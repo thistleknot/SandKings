@@ -2859,11 +2859,21 @@ class SandKingsSimulation:
         return house_label(colony.house, getattr(colony, 'generation', 1))
 
     def _house(self, colony: Colony) -> str:
-        """Display label: 'Vex-Karn II, the Oath-Broken' (D1/D2)."""
-        from chronicle import house_label
-        name = self._house_name(colony)
-        return house_label(name, getattr(colony, 'generation', 1),
-                           self._house_epithets().get(name, ""))
+        """Display label: 'Vex-Karn II, the Oath-Broken' (D1/D2).
+
+        Applies the cadet-generation numeral EXACTLY ONCE (via _house_name). The old code passed that
+        already-labeled name back through house_label with the same generation, appending the numeral a
+        SECOND time -> 'Dresh-Dil II II'. Sibling cadet branches share both base and generation, so they
+        would still render identically in the legend; a cadet tag derived from the stable colony_id keeps
+        every row distinct WITHOUT touching the bare `colony.house` that kin/grudge/ledger logic matches on.
+        Epithets are keyed by the labeled name (madness/derive_epithet at 8940/8953) with a bare-base
+        fallback (canon at 2116). gen 1 founding houses are unchanged (numeral empty, no cadet tag)."""
+        labeled = self._house_name(colony)                       # bare base + generation numeral, ONCE
+        ep = self._house_epithets()
+        epithet = ep.get(labeled) or ep.get(getattr(colony, 'house', ''), "")
+        if getattr(colony, 'generation', 1) > 1:                 # cadet branch: disambiguate siblings
+            labeled = f"{labeled} ({chr(ord('a') + colony.colony_id % 26)})"
+        return f"{labeled}, {epithet}" if epithet else labeled
 
     # ---- Seasons & Stone helpers (SPEC_SEASONS_AND_STONE.md) ----
 
