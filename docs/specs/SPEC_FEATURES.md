@@ -1,7 +1,9 @@
 # SPEC — The brain's input features: raw sparse, not hand-derived composites (the Bitter Lesson)
 
-Status: SPEC (design-before-build). Gated → battery byte-identical off when built; baseline-on at the entrypoint
-([[features-are-baseline-not-flags]]). Mouse-validated for survival-lift (SPEC_LONGEVITY_FITNESS L1) before any full run.
+Status: SPEC — **L1 BLOCKED, NOT BUILT** (see "L1 RESULT" below). The raw-sparse thermometer variant failed the
+FE4 mouse-gate (does not dominate the hand-derived composite), and the target is the maw-RL obs — the learner H2
+measured inert in-game — so no encoding change here yields survival-lift. Held pending a re-scope to the GA-trained
+Kanerva readout. Mouse: `tools/mouse_features_raw_sparse.py`.
 
 ## Governing intent (SME Bitter-Lesson critique, 2026-07-22)
 
@@ -63,6 +65,35 @@ on mean survival (`steps_alive` / encounters-to-death) across ≥3 varied condit
 ≤10 min. Ship only if raw-sparse ≥ hand-derived on survival-lift (the Bitter-Lesson prediction: equal-or-better once the
 net learns the composite, with the authored constants gone). Gated + byte-identical off; the full game is the final
 single confirmatory check, never the debugging loop.
+
+## L1 RESULT (2026-07-22): BLOCKED at the gate — and mis-targeted
+
+Built the L1 mouse (`tools/mouse_features_raw_sparse.py`): a paired contextual bandit isolating the REAL
+`ColonyMawRL`, comparing a raw-sparse thermometer obs vs the hand-derived `min(x/K,cap)` scalar on a
+situation-dependent step target, across 4 varied conditions (range-vs-cap, seed, bins, boundary spread).
+
+**Two honest redesigns, both FAIL the FE4 ship rule.** Best run (3000 updates): mean fraction-of-optimum
+HAND 0.687 vs RAW 0.701 — a statistical tie, not domination. The saturation mechanism IS real where the
+theory predicts (over-cap ×3: RAW +0.155, the discriminating structure sits above the cap where HAND is
+blind) — but it is NOT robust: over-cap ×4 HAND +0.047, ×2 tie, in-cap the coarse thermometer bins
+actively HURT (−0.043). Both arms learn only weakly (REINFORCE at this net/budget fits a D=7 step target
+to ~22% of optimum). Per the pivot rule, two same-class results → stop patching the mouse; the naive
+thermometer FE2 variant is **not validated** ⇒ per FE4's own ship rule, **do NOT implement it in-game**.
+The mouse-gate did its job: it blocked a plausible-but-unproven change before it touched the game.
+
+**The load-bearing finding (root-first):** the `stats` composite at `sandkings.py:2709-2730` feeds ONLY
+`rl.act(obs)` — the maw-RL directive learner, which **H2 already measured INERT in-game**
+([[frozen-fm-router-feudal-brain]]): ~4 updates/game vs the 1500–3000 the mouse needs to learn at all. A
+learner that doesn't learn in-game cannot benefit from a better input encoding — so this feature change
+**cannot produce in-game survival-lift regardless of encoding.** SPEC_FEATURES is aimed at a dead path.
+
+**Re-scope (recommended):** the Bitter-Lesson "push features to raw sparse" is sound but must target the
+learner that ACTUALLY moves DRQ fitness — the **GA-trained readout on the Kanerva code**, not the maw-RL
+directive obs. The Kanerva code is already raw-sparse (the right boundary); the actionable Bitter-Lesson
+move there is to confirm nothing hand-derived is concatenated onto the readout's input, and to keep the
+readout shallow (SPEC_BREATH). The maw-RL obs cleanup is cosmetic (removes authored `/K` constants
+[[no-authored-threshold-constants]] from an inert path) — worth doing for hygiene, but NOT a fitness win
+and NOT L1-passing, so it does not ship under the FE4 criterion. Decision surfaced to the user.
 
 ## Constants / files
 - `sim/sandkings.py` (~2709-2730, the `stats` builder; ~2733 the obs_dim rebuild) — the only observation-construction
