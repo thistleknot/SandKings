@@ -68,6 +68,8 @@ python sim/sandkings.py --live --fresh
 #  --web / --no-web   the Keeper's Console web dashboard (ON by default)
 #  --host H --port P  console bind address (default 127.0.0.1:8010)
 #  --no-neural            rule-based minds (fallback for hosts without PyTorch)
+#  --max-cores N          cap CPU footprint to N cores (default 2; 0 = all cores). Pins affinity +
+#                         torch threads so the sim stays light and the machine responsive
 #  --subjugation / --bargain   opt into the political economy (thralls / full bargain mode)
 #  --log [FILE]           write a per-turn JSONL chronicle (state + drama, every turn)
 #  --log-every N          log every N steps (default 1)

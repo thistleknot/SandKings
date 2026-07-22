@@ -1635,7 +1635,14 @@ def main():
                         help="disable dynamic population + succession (baseline: ON)")
     parser.add_argument("--no-neural", action="store_true",
                         help="disable neural hive minds (baseline: ON with PyTorch)")
+    parser.add_argument("--max-cores", type=int, default=2,
+                        help="cap the process to N CPU cores so the console does not hog the box "
+                             "(default 2; 0 = no cap). Pins CPU affinity + torch threads.")
     args = parser.parse_args()
+
+    # Bound the CPU footprint FIRST — torch/BLAS thread pools otherwise grab every core.
+    from cpu_cap import cap_cpu
+    cap_cpu(args.max_cores)
 
     import sandkings as _sk                       # water engineering is baseline — non-optional
     _sk.HYDRO_SOURCES_ENABLED = True

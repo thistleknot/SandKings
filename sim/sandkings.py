@@ -10462,8 +10462,16 @@ def main():
     # flipped on unconditionally in the entrypoint; its module gate stays default-False only so the regression
     # battery (run_tests, which sets the gate directly) is byte-identical. Genuine infra switches remain above:
     # --no-neural (rule-based fallback for no-PyTorch hosts) and --web/--no-web (attach/detach the console).
+    parser.add_argument('--max-cores', type=int, default=2,
+                        help='Cap the process to N CPU cores so the sim does not hog the box '
+                             '(default 2; use 0 for no cap / all cores). Pins CPU affinity + torch threads.')
     args = parser.parse_args()
-    
+
+    # Bound the CPU footprint FIRST — torch/BLAS thread pools otherwise grab every core (the sim is
+    # small but oversubscribes). Default 2 keeps the machine responsive; --max-cores 0 lifts the cap.
+    from cpu_cap import cap_cpu
+    cap_cpu(args.max_cores)
+
     print("="*60)
     print("SAND KINGS SIMULATION")
     print("3D Voxel Terrarium with Cellular Automata")
