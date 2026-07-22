@@ -30,6 +30,27 @@ poison cloud (`§`) drifts, and a gold-marked soothsayer (`Ω`) walks among the 
 
 ## Quick start
 
+**Install (out-of-box play — no Rust toolchain needed):**
+
+```bash
+pip install -r requirements.txt        # core: pure prebuilt wheels only (numpy, torch, pygame, …)
+python sim/sandkings.py --live --fresh  # play the desktop terrarium
+```
+
+The core install is deliberately **Rust-free** — plain `pip install -r requirements.txt` never triggers a
+`cargo`/`rustc`/`maturin` source build, so the game plays out of the box on any platform with wheels.
+
+**Advanced surfaces (opt-in):** the web console (`--web` / `sim/dashboard.py`) and LLM-driven evolution
+research pull Rust-backed deps (`pydantic-core`, `jiter` via `fastapi`/`openai`). Install them only if you
+want them:
+
+```bash
+pip install -r requirements-advanced.txt   # adds fastapi/uvicorn (web console) + openai (LLM research)
+```
+
+Without the advanced deps, `--web` **fails soft**: the game prints a note and runs desktop-only. (In-game
+saga narration via `--summarize-every` uses a local Ollama over plain HTTP and needs none of the above.)
+
 ```bash
 python sim/sandkings.py --live --fresh
 

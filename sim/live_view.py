@@ -2439,13 +2439,22 @@ def run_live(sim: SandKingsSimulation, max_steps: Optional[int] = None,
     runner.start()  # the single writer: background stepping under the lock
     server = None
     if serve:
-        from dashboard import create_app
-        import uvicorn
-        config = uvicorn.Config(create_app(runner), host=host, port=port,
-                                log_level="warning")
-        server = uvicorn.Server(config)
-        threading.Thread(target=server.run, daemon=True).start()
-        print(f"[keeper] web console attached on http://{host}:{port}")
+        # The web console (fastapi/uvicorn) is an ADVANCED surface — those deps pull Rust-backed
+        # pydantic-core and live in requirements-advanced.txt, not the core install. Fail SOFT so a
+        # core-only (pure-python) install still plays the desktop terrarium OOB: if the web deps are
+        # absent, warn how to get them and continue desktop-only instead of crashing.
+        try:
+            from dashboard import create_app
+            import uvicorn
+            config = uvicorn.Config(create_app(runner), host=host, port=port,
+                                    log_level="warning")
+            server = uvicorn.Server(config)
+            threading.Thread(target=server.run, daemon=True).start()
+            print(f"[keeper] web console attached on http://{host}:{port}")
+        except ImportError as e:
+            server = None
+            print(f"[keeper] web console unavailable ({e.name} not installed) — running DESKTOP-ONLY. "
+                  f"For the Keeper's Console: pip install -r requirements-advanced.txt")
     try:
         LiveViewer(runner, cell_size=cell_size, steps_per_second=steps_per_second, tileset=tileset).run()
     finally:

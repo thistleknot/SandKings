@@ -1,0 +1,27 @@
+# DRQ / SandKings — ADVANCED requirements (opt-in surfaces beyond out-of-box play).
+#
+# Install ON TOP of the core:
+#     pip install -r requirements-advanced.txt      # pulls in requirements.txt too
+#
+# WHY THIS IS SEPARATE: the packages below are Rust-backed. openai and fastapi both
+# depend on pydantic-core (and openai on jiter) — compiled Rust extensions. On common
+# platforms/Python versions pip installs prebuilt wheels (no toolchain needed), but on a
+# fresh/newer interpreter with no matching wheel, pip source-builds them and then REQUIRES
+# rustc + cargo + maturin. Keeping them out of the core install means plain `pip install -r
+# requirements.txt` never trips that build, so playing the game never needs a Rust toolchain.
+#
+# You only need this file for:
+#   - the Keeper's Console WEB dashboard (--web / sim/dashboard.py)      -> fastapi, uvicorn
+#   - LLM-DRIVEN EVOLUTION research (src/llm.py, sim/sandkings_evolution.py) -> openai, backoff, python-dotenv
+# NOTE: in-game saga narration (--summarize-every) talks to a local Ollama over stdlib
+# urllib and needs NONE of these; it is core-playable already.
+-r requirements.txt
+
+# Web console (Keeper's Console dashboard). fastapi -> pydantic-core (Rust).
+fastapi==0.115.14
+uvicorn==0.44.0
+
+# LLM-driven evolution research. openai -> pydantic-core + jiter (Rust).
+openai==2.9.0
+backoff==2.2.1
+python-dotenv==1.2.1
