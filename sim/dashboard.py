@@ -13,6 +13,7 @@ colony is a safe no-op.
 
 import argparse
 import io
+import os
 import threading
 import time
 from typing import Dict, List, Optional
@@ -28,6 +29,23 @@ from sandkings import (
 # AR2: the keeper's release whitelist IS the classified roster (no drift);
 # cat and the arena temperatures have their own verbs
 GARAGE_SPECIES = KEEPER_FAUNA
+
+# DB10: the CC0 tile atlas (Kenney Roguelike/RPG pack, roguelikeSheet_transparent.png). Served from
+# 'self' so the DB1 CSP (img-src 'self') admits it; bytes cached at import. None if the asset is absent
+# -> the client falls back to its emoji sprites (still web-native, zero-asset).
+_ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+try:
+    with open(os.path.join(_ASSET_DIR, "roguelike_atlas.png"), "rb") as _f:
+        ATLAS_PNG = _f.read()
+except OSError:
+    ATLAS_PNG = None
+
+# DB11: Three.js vendored locally (r128) so the isometric voxel view needs no CDN (CSP-forbidden).
+try:
+    with open(os.path.join(_ASSET_DIR, "three.min.js"), "rb") as _f:
+        THREE_JS = _f.read()
+except OSError:
+    THREE_JS = None
 
 # palette LUT mirroring the glyph renderer (kept local: no pygame import)
 _PALETTE = {
@@ -131,6 +149,9 @@ def build_state(sim: SandKingsSimulation) -> Dict:
         })
     saga = [text for _s, text, _sal in saga_rows(
         getattr(sim, 'chronicle', None) or [], min_salience=4, limit=14)]
+    # DB12: the live LLM narrator's recent ages (newest last), fed by the dashboard's CasterThread
+    llm_saga = [{"step": t[0], "year": t[1], "season": t[2], "text": t[3]}
+                for t in list(getattr(sim, '_llm_saga', []) or [])]
     events = [f"[{step}] {sim._substitute_houses(m)}"
               if hasattr(sim, '_substitute_houses') else f"[{step}] {m}"
               for step, m in list(getattr(sim, 'events', []))[-10:]]
@@ -180,6 +201,7 @@ def build_state(sim: SandKingsSimulation) -> Dict:
         "world": [int(sim.world.width), int(sim.world.height)],
         "colonies": colonies,
         "saga": saga,
+        "saga_llm": llm_saga,
         "events": events,
         "contracts": contracts,
         "bargain_modes": bargain_modes,
@@ -278,6 +300,145 @@ def render_frame_png(sim: SandKingsSimulation, scale: int = 640) -> bytes:
     buf = io.BytesIO()
     pil.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def build_grid(sim: SandKingsSimulation, zmax: Optional[int] = None) -> Dict:
+    """SPEC_DASHBOARD: a compact top-down surface grid for the browser's own tile renderer — integers,
+    not RGB, so the client blits sprites itself (no PNG mirror). Pure read.
+
+    `cell`/`owner` are row-major by x (index = x*h + y): `cell` = the top non-air voxel type at that
+    column, `owner` = the colony that owns it (-1 = unowned). `ents` overlays units/maws/beasts at their
+    surface (x, y) with a sprite `key`. `colors` maps owner id -> [r,g,b] for the client tint.
+
+    DB11 z-drill: `zmax` peels the top layers away — only z <= zmax is projected, so tunnels and the
+    underground reveal as you lower it (default None = the full surface)."""
+    world = sim.world
+    w, h, d = world.width, world.height, world.depth
+    zc = (d - 1) if zmax is None else int(max(0, min(d - 1, zmax)))
+    vox = world.voxels[:, :, :zc + 1]                                    # peel: ignore everything above zc
+    zar = np.arange(zc + 1)[None, None, :]
+    topz = np.where(vox != VoxelType.AIR.value, zar, -1).max(axis=2)      # (w,h) top non-air z, -1 if all air
+    topc = np.clip(topz, 0, zc)
+    cell = np.take_along_axis(vox, topc[:, :, None], axis=2)[:, :, 0]
+    cell = np.where(topz >= 0, cell, VoxelType.AIR.value).astype(int)
+    owner = np.take_along_axis(world.ownership, topc[:, :, None], axis=2)[:, :, 0]
+    owner = np.where(topz >= 0, owner, -1).astype(int)
+
+    ents: List[Dict] = []
+    colors: Dict[int, list] = {}
+    try:
+        for c in sim.colonies:
+            if not c.is_alive():
+                continue
+            colors[int(c.colony_id)] = [int(v) for v in c.color]
+            mx, my, mz = int(c.maw.position[0]), int(c.maw.position[1]), int(c.maw.position[2])
+            if mz <= zc:
+                ents.append({"x": mx, "y": my, "key": "maw", "owner": int(c.colony_id)})
+            for u in c.units:
+                if int(u.position[2]) > zc:                 # peeled away above the cut
+                    continue
+                key = str(getattr(getattr(u, "unit_type", None), "name", "unit")).lower()
+                ents.append({"x": int(u.position[0]), "y": int(u.position[1]),
+                             "key": key, "owner": int(c.colony_id)})
+        for b in getattr(sim, "fauna", None) or []:
+            if int(b.position[2]) > zc:
+                continue
+            ents.append({"x": int(b.position[0]), "y": int(b.position[1]),
+                         "key": f"beast:{getattr(b, 'species', 'beast')}", "owner": -1})
+    except Exception:
+        pass  # display feed is non-critical: a partial entity list beats a 500
+
+    return {
+        "w": int(w), "h": int(h), "d": int(d), "zmax": zc,
+        "cell": cell.reshape(-1).tolist(),        # index = x*h + y
+        "owner": owner.reshape(-1).tolist(),
+        "ents": ents,
+        "colors": {str(k): v for k, v in colors.items()},
+        "step": int(sim.step_count),
+    }
+
+
+def build_voxels(sim: SandKingsSimulation, zmax: Optional[int] = None,
+                 surface: bool = False, volume: bool = False) -> Dict:
+    """SPEC_DASHBOARD DB11/DB13/DB14: the 3D volume for the isometric view (the top-down grid collapses z).
+
+    Two shapes:
+    - Full (default): exposed-face cull — only non-air, non-glass voxels with at least one AIR neighbour
+      (6-connectivity, OOB = air) are emitted: the solid shell + tunnel linings, not the buried interior.
+      ~20k solids -> ~8k cubes.
+    - DB14 `surface=True`: a one-block-thick heightmap — just the TOP non-air voxel of each column, placed
+      at its real height. A thin terrain skin that reads cleanly from a side angle (the Minecraft-landscape
+      look), ~w*h cubes.
+
+    Positions/type/owner ship as base64 uint8 arrays (all axes < 256); entities carry full (x,y,z), drawn
+    OPAQUE. Pure read under the caller's lock. `zmax` peels the top layers in either shape."""
+    import base64
+    world = sim.world
+    w, h, d = world.width, world.height, world.depth
+    zc = (d - 1) if zmax is None else int(max(0, min(d - 1, zmax)))
+    vox = world.voxels[:, :, :zc + 1]                                    # peel: recompute below zc
+    air = vox == VoxelType.AIR.value
+    if surface:
+        # DB14: the top non-air, non-glass voxel per column, at its own height (a heightmap skin)
+        solidcol = (~air) & (vox != VoxelType.GLASS.value)
+        zar = np.arange(zc + 1)[None, None, :]
+        topz = np.where(solidcol, zar, -1).max(axis=2)                   # (w,h) top solid z, -1 if none
+        gx, gy = np.nonzero(topz >= 0)
+        xs, ys, zs = gx, gy, topz[gx, gy]
+    elif volume:
+        # DB15: EVERY solid voxel (no exposed-face cull) — the translucent tile-planes stack across all
+        # layers so density/aggregation shows THROUGH the surface (tunnels read as gaps).
+        render = (~air) & (vox != VoxelType.GLASS.value)
+        xs, ys, zs = np.nonzero(render)
+    else:
+        render = (~air) & (vox != VoxelType.GLASS.value)             # solids to show (drop the tank glass)
+        ap = np.pad(air, 1, constant_values=True)                    # OOB = air, so the outer shell shows
+        neigh = (ap[2:, 1:-1, 1:-1] | ap[:-2, 1:-1, 1:-1] |
+                 ap[1:-1, 2:, 1:-1] | ap[1:-1, :-2, 1:-1] |
+                 ap[1:-1, 1:-1, 2:] | ap[1:-1, 1:-1, :-2])
+        exposed = render & neigh
+        xs, ys, zs = np.nonzero(exposed)
+    t = vox[xs, ys, zs].astype(np.uint8)
+    own = world.ownership[xs, ys, zs]
+    o = np.where(own >= 0, own, 255).astype(np.uint8)            # 255 = unowned
+
+    def b64(a):
+        return base64.b64encode(np.ascontiguousarray(a).tobytes()).decode("ascii")
+
+    ents: List[Dict] = []
+    colors: Dict[str, list] = {}
+    try:
+        for c in sim.colonies:
+            if not c.is_alive():
+                continue
+            colors[str(int(c.colony_id))] = [int(v) for v in c.color]
+            mp = c.maw.position
+            if int(mp[2]) <= zc:
+                ents.append({"x": int(mp[0]), "y": int(mp[1]), "z": int(mp[2]),
+                             "key": "maw", "owner": int(c.colony_id)})
+            for u in c.units:
+                p = u.position
+                if int(p[2]) > zc:
+                    continue
+                key = str(getattr(getattr(u, "unit_type", None), "name", "unit")).lower()
+                ents.append({"x": int(p[0]), "y": int(p[1]), "z": int(p[2]),
+                             "key": key, "owner": int(c.colony_id)})
+        for b in getattr(sim, "fauna", None) or []:
+            p = b.position
+            if int(p[2]) > zc:
+                continue
+            ents.append({"x": int(p[0]), "y": int(p[1]), "z": int(p[2]),
+                         "key": f"beast:{getattr(b, 'species', 'beast')}", "owner": -1})
+    except Exception:
+        pass
+
+    return {
+        "w": int(w), "h": int(h), "d": int(d), "zmax": int(zc), "n": int(xs.size),
+        "xs": b64(xs.astype(np.uint8)), "ys": b64(ys.astype(np.uint8)),
+        "zs": b64(zs.astype(np.uint8)), "t": b64(t), "o": b64(o),
+        "palette": {str(k): list(v) for k, v in _PALETTE.items()},
+        "colors": colors, "ents": ents, "step": int(sim.step_count),
+    }
 
 
 class TerrariumRunner:
@@ -380,6 +541,18 @@ def create_app(runner: TerrariumRunner):
 
     class SpeciesBody(BaseModel):
         species: str
+        x: Optional[int] = None   # click-to-place: rain the pack on this cell (else a random edge)
+        y: Optional[int] = None
+
+    class ToppleBody(BaseModel):
+        x: int
+        y: int
+
+    class BlockBody(BaseModel):        # DB13: single-voxel break/place (Minecraft loop)
+        x: int
+        y: int
+        z: int
+        kind: Optional[str] = None     # place only; the block type off KEEPER_BLOCKS
 
     class DroughtBody(BaseModel):
         on: bool
@@ -449,6 +622,34 @@ def create_app(runner: TerrariumRunner):
             png = render_frame_png(runner.sim)
         return Response(content=png, media_type="image/png")
 
+    @app.get("/api/grid")
+    def grid(zmax: Optional[int] = None):
+        # SPEC_DASHBOARD: the browser's own tile renderer feed (ints, not a PNG mirror); zmax peels z-layers
+        with runner.lock:
+            return JSONResponse(build_grid(runner.sim, zmax=zmax))
+
+    @app.get("/api/atlas.png")
+    def atlas():
+        # DB10: the CC0 Kenney tile atlas (static; served from 'self'). 204 if absent -> client uses emoji.
+        if not ATLAS_PNG:
+            return Response(status_code=204)
+        return Response(content=ATLAS_PNG, media_type="image/png",
+                        headers={"Cache-Control": "max-age=86400"})
+
+    @app.get("/api/voxels")
+    def voxels(zmax: Optional[int] = None, surface: bool = False, volume: bool = False):
+        # DB11/DB13/DB14/DB15: iso 3D data; zmax peels, surface=heightmap skin, volume=all solid voxels
+        with runner.lock:
+            return JSONResponse(build_voxels(runner.sim, zmax=zmax, surface=surface, volume=volume))
+
+    @app.get("/api/three.js")
+    def threejs():
+        # DB11: Three.js vendored locally (the DB1 CSP forbids CDN scripts; served from 'self')
+        if not THREE_JS:
+            return Response(status_code=204)
+        return Response(content=THREE_JS, media_type="application/javascript",
+                        headers={"Cache-Control": "max-age=86400"})
+
     @app.get("/api/telemetry")
     def telemetry():
         # TL4: the free Dwarf-Therapist-style stat feed, per colony
@@ -484,7 +685,33 @@ def create_app(runner: TerrariumRunner):
             return JSONResponse({"error": "unknown species"}, status_code=400)
         with runner.lock:
             _disarm_auto()
-            runner.sim.keeper_release(body.species)
+            runner.sim.keeper_release(body.species, x=body.x, y=body.y)
+            return build_state(runner.sim)
+
+    @app.post("/api/keeper/topple")
+    def topple(body: ToppleBody):
+        # SPEC_DASHBOARD: knock a tower/dune down to the surrounding ground (terrain edit)
+        with runner.lock:
+            _disarm_auto()
+            w, h = runner.sim.world.width, runner.sim.world.height
+            runner.sim.keeper_topple(max(1, min(w - 2, body.x)),
+                                     max(1, min(h - 2, body.y)))
+            return build_state(runner.sim)
+
+    @app.post("/api/keeper/break")
+    def break_block(body: BlockBody):
+        # DB13: the Minecraft break — knock a single voxel out
+        with runner.lock:
+            _disarm_auto()
+            runner.sim.keeper_break_block(body.x, body.y, body.z)
+            return build_state(runner.sim)
+
+    @app.post("/api/keeper/place")
+    def place_block(body: BlockBody):
+        # DB13: the Minecraft place — set a single AIR voxel to a whitelisted block
+        with runner.lock:
+            _disarm_auto()
+            runner.sim.keeper_place_block(body.x, body.y, body.z, body.kind or 'sand')
             return build_state(runner.sim)
 
     @app.post("/api/keeper/cat")
@@ -653,7 +880,7 @@ body{margin:0;background:radial-gradient(1200px 600px at 50% -10%,#15171d,#0c0d1
   color:var(--ink);font-family:var(--mono);font-size:14px;line-height:1.45;
   -webkit-font-smoothing:antialiased}
 h1,h2,h3{margin:0;font-weight:600;letter-spacing:.02em}
-.wrap{max-width:1200px;margin:0 auto;padding:calc(var(--sp)*2)}
+.wrap{max-width:1500px;margin:0 auto;padding:calc(var(--sp)*2)}
 header.top{display:flex;align-items:baseline;gap:calc(var(--sp)*2);
   flex-wrap:wrap;padding-bottom:var(--sp);border-bottom:1px solid var(--line)}
 header.top h1{font-size:18px;color:var(--sand)}
@@ -664,7 +891,7 @@ header.top h1 .sub{color:var(--dim);font-weight:400;font-size:12px}
 .chip b{color:var(--ink);font-weight:600}
 .chip.warn{border-color:var(--wrath);color:var(--wrath)}
 .chip.wx{border-color:var(--glass);color:var(--glass)}
-main{display:grid;grid-template-columns:1.6fr 1fr;gap:calc(var(--sp)*2);
+main{display:grid;grid-template-columns:2.5fr 1fr;gap:calc(var(--sp)*2);
   margin-top:calc(var(--sp)*2)}
 @media(max-width:820px){main{grid-template-columns:1fr}}
 .stage{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);
@@ -720,17 +947,71 @@ button.act.breach{border-color:var(--breach);color:var(--breach)}
   background:var(--sand);color:#1a1710;font-weight:600;padding:8px 16px;border-radius:99px;
   opacity:0;transition:all .2s;pointer-events:none;font-size:13px}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+/* --- web-native tile map + tabs + tool palette (SPEC_DASHBOARD) --- */
+.tabs{display:flex;gap:6px;margin:calc(var(--sp)*1.5) 0 0}
+.tabs button{background:var(--panel);border:1px solid var(--line);color:var(--dim);
+  border-radius:8px 8px 0 0;padding:7px 16px;font-family:var(--mono);font-size:12.5px;cursor:pointer}
+.tabs button.on{color:var(--sand);border-color:var(--sand);border-bottom-color:var(--panel);
+  background:var(--panel-2)}
+.tabpage{display:none}
+.tabpage.on{display:block}
+#map{display:block;width:100%;image-rendering:pixelated;border-radius:6px;background:#0c0d10;
+  cursor:crosshair;touch-action:none}
+.palette{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:var(--sp);align-items:center}
+.palette .lab{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em}
+.tool{background:var(--panel);border:1px solid var(--line);color:var(--ink);border-radius:8px;
+  padding:6px 10px;font-family:var(--mono);font-size:12.5px;cursor:pointer;transition:all .12s}
+.tool:hover{border-color:var(--sand)}
+.tool.on{border-color:var(--gold);color:var(--gold);box-shadow:0 0 0 1px var(--gold) inset}
+.tool.danger.on{border-color:var(--wrath);color:var(--wrath);box-shadow:0 0 0 1px var(--wrath) inset}
+#isoHud{position:absolute;z-index:5;left:14px;bottom:14px;font-size:11px;color:var(--dim);
+  background:rgba(12,13,16,.72);padding:3px 10px;border-radius:6px;pointer-events:none}
+#isoLegend{position:absolute;z-index:5;right:14px;top:12px;font-size:11.5px;color:var(--ink);
+  background:rgba(12,13,16,.8);padding:8px 12px;border-radius:6px;pointer-events:none;line-height:1.7;
+  border:1px solid var(--line)}
+#isoContainer{position:relative}
+#isoContainer canvas{display:block}
 </style></head><body><div class="wrap">
 <header class="top">
   <h1>THE KEEPER'S CONSOLE <span class="sub">— a terrarium in a dark garage</span></h1>
   <div class="chips" id="chips"></div>
 </header>
+<div class="tabs">
+  <button id="tabWorld" class="on" onclick="showTab('world')">Terrarium</button>
+  <button id="tabIso" onclick="showTab('iso')">Isometric</button>
+  <button id="tabSaga" onclick="showTab('saga')">Saga</button>
+  <button id="tabKeeper" onclick="showTab('keeper')">Keeper's Hand</button>
+</div>
+<div id="pageWorld" class="tabpage on">
 <main>
-  <img id="glyph" alt="glyph view" style="display:none;max-width:100%;
-       image-rendering:pixelated;border:1px solid var(--line)">
+  <div class="stage">
+    <div class="palette" id="palette"><span class="lab">Tool</span></div>
+    <div class="palette" id="depthCtl"><span class="lab">Depth</span>
+      <input type="range" id="zslider" min="0" max="1" value="1" step="1" style="flex:1;max-width:320px">
+      <span id="zlabel" style="color:var(--dim);font-size:11px;min-width:64px">surface</span></div>
+    <canvas id="map" width="640" height="640"></canvas>
+    <div class="hint">pick a tool, then click a cell — drag to paint a swath · Depth peels layers to reveal tunnels</div>
+    <img id="glyph" alt="glyph view" style="display:none;max-width:100%;margin-top:8px;
+         image-rendering:pixelated;border:1px solid var(--line)">
+  </div>
   <div class="rail" id="rail"></div>
 </main>
+</div>
+<div id="pageIso" class="tabpage">
+  <div class="stage" style="padding:0">
+    <div id="isoHud">drag to orbit · scroll to zoom · double-click reset — pick a 3D tool to break/place blocks</div>
+    <div id="isoLegend"></div>
+    <div class="palette" id="isoTools"><span class="lab">3D</span></div>
+    <div class="palette"><span class="lab">Depth</span>
+      <input type="range" id="izslider" min="0" max="1" value="1" step="1" style="flex:1;max-width:320px">
+      <span id="izlabel" style="color:var(--dim);font-size:11px;min-width:64px">full</span></div>
+    <div id="isoContainer" style="width:100%;height:64vh;position:relative;border-radius:6px;overflow:hidden;background:#0a0b0f"></div>
+  </div>
+</div>
+<div id="pageSaga" class="tabpage">
 <div class="saga"><h3>The Saga</h3><div id="saga"></div></div>
+</div>
+<div id="pageKeeper" class="tabpage">
 <div class="console"><div class="bar">
   <div class="grp"><span class="lab">Gifts</span>
     <button class="act" onclick="feed()">Feed</button>
@@ -779,8 +1060,10 @@ button.act.breach{border-color:var(--breach);color:var(--breach)}
     <button class="act" id="mirrorBtn" onclick="toggleMirror()">Mirror View</button>
     <button class="act" id="pauseBtn" onclick="togglePause()">Pause</button></div>
 </div></div>
+</div>
 <div class="toast" id="toast"></div>
 </div>
+<script src="/api/three.js"></script>
 <script>
 let state=null, selected=null, paused=false, drought=false, replies={};
 function flash(msg){const t=document.getElementById('toast');t.textContent=msg;
@@ -913,9 +1196,19 @@ function render(){
     if(_r){_r.value=_focus.val;_r.focus();
       try{_r.setSelectionRange(_focus.ss,_focus.se);}catch(e){}}
   }
-  document.getElementById('saga').innerHTML=
-    state.saga.slice().reverse().map(l=>`<div class="line">${l}</div>`).join('')
-    ||'<div class="line" style="color:var(--dim)">The chronicle is yet unwritten.</div>';
+  const llm=(state.saga_llm||[]).slice().reverse();
+  let sagaHtml='';
+  if(llm.length){
+    sagaHtml+='<div style="font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px">Chronicler (live LLM)</div>';
+    sagaHtml+=llm.map(function(a){return '<div class="line" style="padding:8px 0;color:var(--ink)">'+
+      '<span style="color:var(--sand)">Year '+a.year+' · '+a.season+' (step '+a.step+')</span><br>'+
+      a.text+'</div>';}).join('');
+    sagaHtml+='<div style="font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin:12px 0 6px">Chronicle (events)</div>';
+  }else{
+    sagaHtml+='<div class="line" style="color:var(--dim)">The chronicler is composing the first age… (needs Ollama; ~25s per age)</div>';
+  }
+  sagaHtml+=state.saga.slice().reverse().map(function(l){return '<div class="line">'+l+'</div>';}).join('');
+  document.getElementById('saga').innerHTML=sagaHtml;
 
   // Economy panel: bargain modes, contracts, status
   const econ=document.createElement('div');
@@ -945,10 +1238,376 @@ function render(){
   econ.innerHTML=econHtml;
   document.getElementById('rail').appendChild(econ);
 }
+// ---- tabs ----
+function showTab(which){
+  ['world','iso','saga','keeper'].forEach(function(t){
+    document.getElementById('page'+t.charAt(0).toUpperCase()+t.slice(1)).classList.toggle('on',t===which);
+    document.getElementById('tab'+t.charAt(0).toUpperCase()+t.slice(1)).classList.toggle('on',t===which);
+  });
+  isoActivate(which==='iso');   // spin the voxel view up only while it's on screen
+}
+// ---- the web-native tile map (SPEC_DASHBOARD) ----
+// Sprite-source-agnostic: emoji today (CSP-safe, zero-asset, a wide contextual vocabulary); a CC0 pixel
+// atlas can drop in later behind these same keys. Terrain ints match VoxelType; '' means paint the
+// ground colour only (bare sand/air/stone read cleaner as flat fills than as glyphs).
+const TERRAIN_FILL={0:null,1:'#c2b280',2:'#6b6d72',3:'#33424a',18:'#2f6fb3',7:'#8a7a4a'};
+const TERRAIN_EMOJI={4:'🍞',5:'💀',6:'🧱',8:'🌱',9:'🌾',10:'🟧',11:'🟨',12:'🛞',13:'⚙️',
+  14:'🪵',15:'🚧',16:'🕸️',17:'🏰',19:'🌿',20:'🫐',21:'🏚️'};
+// CC0 Kenney atlas: VoxelType int -> [col,row] on the 57x31 sheet (16px tiles, 1px margin, stride 17).
+// Loaded from /api/atlas.png (served from 'self'); until it loads (or if absent) the emoji/fill above stand in.
+const ATLAS_TILE={1:[8,0],2:[7,0],4:[54,15],5:[49,9],6:[24,12],7:[6,0],8:[3,9],9:[3,6],
+  10:[45,10],11:[42,11],12:[53,18],13:[49,16],14:[16,10],15:[13,12],16:[51,14],
+  17:[20,12],18:[0,0],19:[22,9],20:[23,10],21:[53,12]};
+const ATLAS_T=16, ATLAS_S=17;
+let atlas=new Image(), atlasReady=false;
+atlas.onload=function(){atlasReady=true;drawGrid();}; atlas.onerror=function(){atlasReady=false;};
+atlas.src='/api/atlas.png';
+const UNIT_EMOJI={worker:'🐜',forager:'🐜',soldier:'⚔️',scout:'🔭',priest:'🕯️',queen:'👑'};
+const BEAST_EMOJI={cricket:'🦗',ant:'🐜',fly:'🪰',small_spider:'🕷️',spider:'🕷️',scorpion:'🦂',
+  snake:'🐍',hornets:'🐝',cat:'🐈',mouse:'🐁',rodent:'🐁',rabbit:'🐇',squirrel:'🐿️',guppy:'🐟'};
+function entEmoji(key){
+  if(key==='maw')return'👑';
+  if(key&&key.indexOf('beast:')===0)return BEAST_EMOJI[key.slice(6)]||'•';
+  return UNIT_EMOJI[key]||'🐜';
+}
+let grid=null;
+function drawGrid(){
+  const cv=document.getElementById('map'); if(!cv||!grid)return;
+  const w=grid.w,h=grid.h,cell=grid.cell,owner=grid.owner,colors=grid.colors||{};
+  const px=16, ph=16;                 // draw tiles 1:1 at native atlas size; CSS scales the canvas to fit
+  cv.width=px*w; cv.height=ph*h;
+  const ctx=cv.getContext('2d'); ctx.clearRect(0,0,cv.width,cv.height);
+  ctx.imageSmoothingEnabled=false;   // crisp pixel-art tiles, no blur on upscale
+  ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.font=Math.floor(px*0.82)+'px serif';
+  for(let x=0;x<w;x++)for(let y=0;y<h;y++){
+    const t=cell[x*h+y];
+    const a=atlasReady?ATLAS_TILE[t]:null;
+    if(a){ctx.drawImage(atlas,a[0]*ATLAS_S,a[1]*ATLAS_S,ATLAS_T,ATLAS_T,x*px,y*ph,px,ph);}
+    else{const fill=TERRAIN_FILL[t];
+      if(fill!==undefined&&fill!==null){ctx.fillStyle=fill;ctx.fillRect(x*px,y*ph,px,ph);}
+      const em=TERRAIN_EMOJI[t]; if(em){ctx.fillText(em,x*px+px/2,y*ph+ph/2);}}
+    const o=owner[x*h+y];
+    if(o>=0&&colors[o]){const c=colors[o];ctx.fillStyle='rgba('+c[0]+','+c[1]+','+c[2]+',0.32)';
+      ctx.fillRect(x*px,y*ph,px,ph);}
+  }
+  (grid.ents||[]).forEach(function(e){
+    ctx.fillText(entEmoji(e.key),e.x*px+px/2,e.y*ph+ph/2);
+  });
+  cv._px=px;
+}
+// ---- tool palette + click/drag placement ----
+const TOOLS=[
+  {id:'food',label:'🍞 Feed',url:'/api/keeper/food'},
+  {id:'seed',label:'🌱 Seeds',url:'/api/keeper/seed'},
+  {id:'rain',label:'🌧️ Rain',url:'/api/keeper/water',body:{big:false}},
+  {id:'crickets',label:'🦗 Crickets',url:'/api/keeper/release',body:{species:'cricket'}},
+  {id:'ants',label:'🐜 Ants',url:'/api/keeper/release',body:{species:'ant'}},
+  {id:'ignite',label:'🔥 Firecracker',url:'/api/keeper/ignite',danger:true},
+  {id:'topple',label:'⛏️ Topple',url:'/api/keeper/topple',danger:true},
+];
+let tool='food';
+function buildPalette(){
+  const p=document.getElementById('palette'); if(!p||p._built)return; p._built=true;
+  TOOLS.forEach(function(t){
+    const b=document.createElement('button');
+    b.className='tool'+(t.danger?' danger':'')+(t.id===tool?' on':'');
+    b.textContent=t.label; b.dataset.id=t.id;
+    b.onclick=function(){tool=t.id;
+      p.querySelectorAll('.tool').forEach(function(x){x.classList.toggle('on',x.dataset.id===tool);});};
+    p.appendChild(b);
+  });
+}
+function cellFromEvent(ev){
+  const cv=document.getElementById('map'); const r=cv.getBoundingClientRect();
+  const px=cv._px||10; const scale=cv.width/r.width;
+  const x=Math.floor((ev.clientX-r.left)*scale/px);
+  const y=Math.floor((ev.clientY-r.top)*scale/px);
+  return {x:x,y:y};
+}
+let painting=false, lastCell='', lastFire=0;
+function placeAt(x,y){
+  const t=TOOLS.find(function(z){return z.id===tool;}); if(!t)return;
+  if(!grid||x<0||y<0||x>=grid.w||y>=grid.h)return;
+  const body=Object.assign({x:x,y:y},t.body||{});
+  post(t.url,body);
+}
+function bindCanvas(){
+  const cv=document.getElementById('map'); if(!cv||cv._bound)return; cv._bound=true;
+  cv.addEventListener('mousedown',function(ev){painting=true;const c=cellFromEvent(ev);
+    lastCell=c.x+','+c.y;lastFire=Date.now();placeAt(c.x,c.y);});
+  cv.addEventListener('mousemove',function(ev){if(!painting)return;
+    const c=cellFromEvent(ev);const k=c.x+','+c.y;const now=Date.now();
+    if(k!==lastCell&&now-lastFire>120){lastCell=k;lastFire=now;placeAt(c.x,c.y);}}); // throttled paint
+  window.addEventListener('mouseup',function(){painting=false;});
+}
+let zCap=null;   // null = full surface; otherwise the peel depth
+function bindDepth(){
+  const s=document.getElementById('zslider');if(!s||s._bound)return;s._bound=true;
+  s.addEventListener('input',function(){
+    zCap=+s.value;const full=grid&&zCap>=grid.d-1;
+    document.getElementById('zlabel').textContent=full?'surface':('z '+zCap+' (peeled)');
+    if(full)zCap=null;pollGrid();
+  });
+}
+async function pollGrid(){try{
+  const u=(zCap!=null)?('/api/grid?zmax='+zCap):'/api/grid';
+  const r=await fetch(u);
+  if(r.ok){grid=await r.json();
+    const s=document.getElementById('zslider');
+    if(s&&+s.max===1&&grid.d){s.max=grid.d-1;s.value=grid.d-1;}   // size the slider once d is known
+    drawGrid();}}catch(e){}}
 async function poll(){try{const r=await fetch('/api/state');if(r.ok){state=await r.json();render();}}
   catch(e){}}
+
+// ---- Isometric voxel view (SPEC_DASHBOARD DB11) ----
+// Full 3D volume: solids translucent, life opaque, air clear — the z-levels the top-down map collapses.
+function b64u8(s){const bin=atob(s);const a=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i);return a;}
+// vivid, high-contrast per-player palette (clear who owns what — sim colours can be muddy/similar)
+const PLAYER_COLORS=[[255,205,0],[0,214,255],[255,64,220],[124,252,64],[255,138,0],[255,60,60],[92,148,255],[236,236,236]];
+function pcol(id){return id>=0?PLAYER_COLORS[id%PLAYER_COLORS.length]:[190,120,210];}
+const ISO={on:false,init:false,timer:null,raf:0,scene:null,cam:null,ren:null,solids:null,ents:null,
+  orbit:{th:Math.PI*0.25,ph:Math.PI*0.34,rad:90,tx:0,ty:6,tz:0,drag:false,pan:false,lx:0,ly:0}};
+function isoInit(){
+  if(ISO.init||!window.THREE)return;
+  const cont=document.getElementById('isoContainer');
+  const W=cont.clientWidth||900,H=cont.clientHeight||520;
+  ISO.scene=new THREE.Scene();ISO.scene.background=new THREE.Color(0x0a0b0f);
+  ISO.cam=new THREE.PerspectiveCamera(45,W/H,0.1,4000);
+  ISO.ren=new THREE.WebGLRenderer({antialias:true});ISO.ren.setPixelRatio(devicePixelRatio);
+  ISO.ren.setSize(W,H);cont.appendChild(ISO.ren.domElement);
+  ISO.scene.add(new THREE.AmbientLight(0xffffff,0.72));
+  const dl=new THREE.DirectionalLight(0xffffff,0.68);dl.position.set(0.5,1,0.35);ISO.scene.add(dl);
+  // a soft sky gradient background + matching fog (Minecraft daylight, kept muted for the tank)
+  const sky=document.createElement('canvas');sky.width=2;sky.height=256;
+  const sctx=sky.getContext('2d'),sg=sctx.createLinearGradient(0,0,0,256);
+  sg.addColorStop(0,'#20304f');sg.addColorStop(0.62,'#38506e');sg.addColorStop(1,'#61788f');
+  sctx.fillStyle=sg;sctx.fillRect(0,0,2,256);
+  ISO.scene.background=new THREE.CanvasTexture(sky);
+  ISO.scene.fog=new THREE.Fog(0x44566f,70,300);
+  ISO.tileOpacity=0.85;                                            // tiles readable; tunnels still show as gaps
+  ISO.atlasTex=new THREE.TextureLoader().load('/api/atlas.png',function(){ // re-render once the CC0 sheet loads
+    if(ISO.on){cancelAnimationFrame(ISO.raf);ISO.raf=requestAnimationFrame(isoLoop);}});
+  ISO.atlasTex.magFilter=THREE.NearestFilter;ISO.atlasTex.minFilter=THREE.NearestFilter;
+  ISO.mats={};ISO.geoms={};ISO.emo={};                             // plain-mat / per-tile-geometry / emoji caches
+  const cv=ISO.ren.domElement,o=ISO.orbit;
+  cv.addEventListener('dblclick',function(){o.th=Math.PI*0.25;o.ph=Math.PI*0.34;o._framed=false;});
+  cv.addEventListener('mousedown',function(e){o.drag=true;o.pan=(e.button===2);o.lx=e.clientX;o.ly=e.clientY;
+    o.dsx=e.clientX;o.dsy=e.clientY;});
+  cv.addEventListener('contextmenu',function(e){e.preventDefault();});
+  window.addEventListener('mouseup',function(e){
+    if(o.drag&&ISO.tool&&ISO.tool!=='look'){
+      const moved=Math.abs(e.clientX-o.dsx)+Math.abs(e.clientY-o.dsy);
+      if(moved<5)isoPick(e);          // a click (not a drag) with a build tool -> break/place
+    }
+    o.drag=false;});
+  window.addEventListener('mousemove',function(e){if(!o.drag)return;
+    const dx=e.clientX-o.lx,dy=e.clientY-o.ly;o.lx=e.clientX;o.ly=e.clientY;
+    if(o.pan){o.tx-=dx*0.04;o.ty+=dy*0.04;}
+    else{o.th-=dx*0.006;o.ph=Math.max(0.05,Math.min(Math.PI*0.9,o.ph+dy*0.006));}});
+  cv.addEventListener('wheel',function(e){e.preventDefault();
+    o.rad=Math.max(8,Math.min(400,o.rad*(1+e.deltaY*0.001)));},{passive:false});
+  ISO.init=true;
+}
+function isoCam(){const o=ISO.orbit;
+  const x=o.tx+o.rad*Math.sin(o.ph)*Math.cos(o.th);
+  const y=o.ty+o.rad*Math.cos(o.ph);
+  const z=o.tz+o.rad*Math.sin(o.ph)*Math.sin(o.th);
+  ISO.cam.position.set(x,y,z);ISO.cam.lookAt(o.tx,o.ty,o.tz);}
+function isoLoop(){if(!ISO.on)return;isoCam();ISO.ren.render(ISO.scene,ISO.cam);
+  ISO.raf=requestAnimationFrame(isoLoop);}
+const _dummy3=window.THREE?new THREE.Object3D():null, _col3=window.THREE?new THREE.Color():null;
+function isoGrow(mesh,cap,geom,mat){
+  if(mesh&&mesh.userData.cap>=cap)return mesh;
+  if(mesh){ISO.scene.remove(mesh);mesh.geometry.dispose();mesh.dispose&&mesh.dispose();}
+  const m=new THREE.InstancedMesh(geom,mat,Math.ceil(cap*1.3)+512);
+  m.userData.cap=Math.ceil(cap*1.3)+512;m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  ISO.scene.add(m);return m;
+}
+function isoTileGeom(type){
+  // an up-facing unit plane whose UVs are BAKED to this voxel type's tile in the CC0 sheet, so ONE shared
+  // atlas material (loaded once) textures every type — no per-material texture cloning (the bug that made
+  // tiles render as flat colour). Types without a tile get a plain plane + a palette-colour material.
+  if(ISO.geoms[type])return ISO.geoms[type];
+  const g=new THREE.PlaneGeometry(1,1);g.rotateX(-Math.PI/2);
+  const a=ATLAS_TILE[type];
+  if(a){const u0=a[0]*17/968,u1=(a[0]*17+16)/968,v0=1-(a[1]*17+16)/526,v1=1-(a[1]*17)/526;
+    const uv=g.getAttribute('uv');
+    for(let i=0;i<uv.count;i++){uv.setXY(i,u0+uv.getX(i)*(u1-u0),v0+uv.getY(i)*(v1-v0));}
+    uv.needsUpdate=true;}
+  ISO.geoms[type]=g;return g;
+}
+function isoAtlasMat(){
+  // the single shared, translucent, unlit atlas material — loads once so ALL tiles appear together;
+  // alphaTest drops the sheet's transparent margins; depthWrite off so stacked layers blend.
+  if(ISO._amat)return ISO._amat;
+  ISO._amat=new THREE.MeshBasicMaterial({map:ISO.atlasTex,transparent:true,opacity:ISO.tileOpacity,
+    depthWrite:false,side:THREE.DoubleSide,alphaTest:0.12});
+  return ISO._amat;
+}
+function isoPlainMat(type){
+  if(ISO.mats[type])return ISO.mats[type];
+  const p=(ISO._pal&&ISO._pal[type])||[120,120,120];
+  const m=new THREE.MeshBasicMaterial({color:new THREE.Color(p[0]/255,p[1]/255,p[2]/255),
+    transparent:true,opacity:ISO.tileOpacity,depthWrite:false,side:THREE.DoubleSide});
+  ISO.mats[type]=m;return m;
+}
+// ---- creatures as emoji sprites (the CC0 terrain pack has NO animals; emoji names them all) ----
+const ENT_EMOJI={cat:'🐈',mouse:'🐁',rodent:'🐁',rabbit:'🐇',squirrel:'🐿️',cricket:'🦗',ant:'🐜',
+  fly:'🪰',small_spider:'🕷️',spider:'🕷️',scorpion:'🦂',snake:'🐍',hornets:'🐝',guppy:'🐟',
+  worker:'🐜',forager:'🐜',soldier:'⚔️',scout:'🔎',priest:'🕯️',queen:'👑'};
+function entChar(key){
+  if(key==='maw')return'👾';                          // the queen — something zerg-ish
+  if(key&&key.indexOf('beast:')===0)return ENT_EMOJI[key.slice(6)]||'🐛';
+  return ENT_EMOJI[key]||'🐜';                        // colony units are ant-like
+}
+function emojiTex(ch){
+  if(ISO.emo[ch])return ISO.emo[ch];
+  const c=document.createElement('canvas');c.width=c.height=64;
+  const x=c.getContext('2d');x.font='50px serif';x.textAlign='center';x.textBaseline='middle';
+  x.fillText(ch,32,36);
+  const t=new THREE.CanvasTexture(c);t.magFilter=THREE.LinearFilter;ISO.emo[ch]=t;return t;
+}
+function isoLegend(D){
+  const leg=document.getElementById('isoLegend');if(!leg)return;
+  const ids=Object.keys(D.colors||{}).map(Number).sort(function(a,b){return a-b;});
+  let html='<div style="font-weight:bold;margin-bottom:4px;color:var(--sand)">Houses</div>';
+  ids.forEach(function(id){
+    const c=pcol(id),sw='rgb('+c[0]+','+c[1]+','+c[2]+')';
+    const co=(state&&state.colonies)?state.colonies.find(function(x){return x.id===id;}):null;
+    const name=(co&&co.house)||('Colony '+id);
+    html+='<div><span style="display:inline-block;width:11px;height:11px;background:'+sw+
+      ';border-radius:2px;margin-right:7px;vertical-align:middle"></span>'+name+'</div>';
+  });
+  html+='<div style="margin-top:7px;border-top:1px solid var(--line);padding-top:5px;color:var(--dim)">'+
+    '👾 maw · 🐜 unit (house-tinted)<br>🐈🦗🕷️🦂 wild beasts (natural)</div>';
+  leg.innerHTML=html;
+}
+function isoBuild(D){
+  if(!ISO.init)return;
+  const n=D.n,xs=b64u8(D.xs),ys=b64u8(D.ys),zs=b64u8(D.zs),t=b64u8(D.t),o=b64u8(D.o);
+  const colcol=D.colors||{},cx=D.w/2,cy=D.h/2;
+  ISO._pal=D.palette||{};
+  // solids: one textured InstancedMesh per voxel type (CC0 sprite on the faces), owner-tinted, translucent
+  if(ISO.solidGroup){ISO.scene.remove(ISO.solidGroup);
+    ISO.solidGroup.children.forEach(function(c){if(c.dispose)c.dispose();});}
+  ISO.solidGroup=new THREE.Group();ISO.scene.add(ISO.solidGroup);
+  const dum=_dummy3,col=_col3,buckets={};
+  for(let i=0;i<n;i++){const ty=t[i];(buckets[ty]||(buckets[ty]=[])).push(i);}
+  for(const ty in buckets){
+    const idx=buckets[ty],hasTile=ATLAS_TILE[+ty];
+    const mesh=new THREE.InstancedMesh(isoTileGeom(+ty),hasTile?isoAtlasMat():isoPlainMat(+ty),idx.length);
+    const vmap=new Array(idx.length);
+    for(let k=0;k<idx.length;k++){const i=idx[k];
+      dum.position.set(xs[i]-cx+0.5,zs[i]+0.5,ys[i]-cy+0.5);dum.updateMatrix();mesh.setMatrixAt(k,dum.matrix);
+      vmap[k]=[xs[i],ys[i],zs[i]];                     // instanceId -> world voxel (for break/place picking)
+      // very light owner tint so the tile image stays true (sand looks like sand)
+      const ow=o[i];let r=1,g=1,b=1;
+      if(ow!==255){const c=pcol(ow);r=0.85+0.15*c[0]/255;g=0.85+0.15*c[1]/255;b=0.85+0.15*c[2]/255;}
+      col.setRGB(r,g,b);mesh.setColorAt(k,col);
+    }
+    mesh.userData.vox=vmap;
+    mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
+    ISO.solidGroup.add(mesh);
+  }
+  // creatures: emoji SPRITES that always face the camera — a cat looks like a cat, an ant like an ant,
+  // the maw a zerg-ish 👾. Owned life gets a light house tint; wild beasts keep their natural emoji colour.
+  const E=D.ents||[];
+  if(ISO.entGroup){ISO.scene.remove(ISO.entGroup);
+    ISO.entGroup.children.forEach(function(s){if(s.material)s.material.dispose();});}
+  ISO.entGroup=new THREE.Group();ISO.scene.add(ISO.entGroup);
+  E.forEach(function(e){
+    const big=(e.key==='maw'),wild=(e.key&&e.key.indexOf('beast:')===0);
+    const mat=new THREE.SpriteMaterial({map:emojiTex(entChar(e.key)),transparent:true,depthTest:false});
+    if(!wild&&e.owner>=0){const c=pcol(e.owner);
+      mat.color.setRGB(0.75+0.25*c[0]/255,0.75+0.25*c[1]/255,0.75+0.25*c[2]/255);}
+    const s=new THREE.Sprite(mat);
+    s.position.set(e.x-cx+0.5,e.z+(big?1.9:1.0),e.y-cy+0.5);
+    s.scale.set(big?3.4:1.9,big?3.4:1.9,1);s.renderOrder=20;
+    ISO.entGroup.add(s);
+  });
+  isoLegend(D);
+  if(!ISO.orbit._framed){ISO.orbit.rad=Math.max(D.w,D.h)*1.15;ISO.orbit.ty=D.d*0.35;ISO.orbit._framed=true;}
+}
+async function isoPoll(){try{
+  const p=[];if(ISO.izCap!=null)p.push('zmax='+ISO.izCap);
+  if(ISO.surface)p.push('surface=1');else p.push('volume=1');   // default: every solid layer (see-through stack)
+  const u='/api/voxels?'+p.join('&');
+  const r=await fetch(u);if(r.ok){const D=await r.json();
+    const s=document.getElementById('izslider');
+    if(s&&+s.max===1&&D.d){s.max=D.d-1;s.value=D.d-1;}
+    isoBuild(D);}}catch(e){}}
+// ---- 3D break/place picking (the Minecraft loop) ----
+function isoPick(e){
+  if(!ISO.solidGroup||!window.THREE)return;
+  const cv=ISO.ren.domElement,rect=cv.getBoundingClientRect();
+  const m=new THREE.Vector2(((e.clientX-rect.left)/rect.width)*2-1,-((e.clientY-rect.top)/rect.height)*2+1);
+  const rc=new THREE.Raycaster();rc.setFromCamera(m,ISO.cam);
+  const hits=rc.intersectObjects(ISO.solidGroup.children,false);
+  if(!hits.length)return;
+  const h=hits[0],v=h.object.userData.vox&&h.object.userData.vox[h.instanceId];
+  if(!v)return;
+  if(ISO.tool==='break'){post('/api/keeper/break',{x:v[0],y:v[1],z:v[2]}).then(isoPoll);}
+  else if(ISO.tool==='place'){
+    const nr=h.face.normal;                       // box axes align with world (instances are pure translation)
+    // scene axes -> voxel axes: sceneX=x, sceneY=z(up), sceneZ=y
+    const tx=v[0]+Math.round(nr.x),ty=v[1]+Math.round(nr.z),tz=v[2]+Math.round(nr.y);
+    post('/api/keeper/place',{x:tx,y:ty,z:tz,kind:ISO.block}).then(isoPoll);
+  }
+}
+const ISO_TOOLS=[
+  {id:'look',label:'👁 Look'},
+  {id:'break',label:'⛏️ Break',danger:true},
+  {id:'place',block:'sand',label:'⬜ Sand'},
+  {id:'place',block:'stone',label:'⬛ Stone'},
+  {id:'place',block:'wall',label:'🧱 Wall'},
+  {id:'place',block:'water',label:'💧 Water'},
+];
+function buildIsoTools(){
+  const p=document.getElementById('isoTools');if(!p||p._built)return;p._built=true;
+  ISO.tool='look';ISO.block='sand';
+  ISO_TOOLS.forEach(function(t){
+    const b=document.createElement('button');b.className='tool'+(t.danger?' danger':'')+(t.id==='look'?' on':'');
+    b.textContent=t.label;b.dataset.key=t.id+(t.block||'');
+    b.onclick=function(){ISO.tool=t.id;if(t.block)ISO.block=t.block;
+      p.querySelectorAll('.tool').forEach(function(x){x.classList.toggle('on',x.dataset.key===b.dataset.key);});};
+    p.appendChild(b);
+  });
+  const fb=document.createElement('button');fb.className='tool';fb.id='isoSurfBtn';fb.textContent='🗺 Surface only';
+  fb.onclick=isoToggleSurface;p.appendChild(fb);
+}
+function isoToggleSurface(){
+  // Surface only = just the top tile per column; default = every layer (see through the stack)
+  ISO.surface=!ISO.surface;
+  document.getElementById('isoSurfBtn').textContent=ISO.surface?'🧊 All layers':'🗺 Surface only';
+  isoPoll();
+}
+function bindIsoDepth(){
+  const s=document.getElementById('izslider');if(!s||s._bound)return;s._bound=true;
+  s.addEventListener('input',function(){const full=(+s.value>=+s.max);ISO.izCap=full?null:+s.value;
+    document.getElementById('izlabel').textContent=full?'full':('z '+s.value+' (peeled)');isoPoll();});
+}
+function isoResize(){if(!ISO.init)return;const cont=document.getElementById('isoContainer');
+  const W=cont.clientWidth||900,H=cont.clientHeight||520;
+  ISO.cam.aspect=W/H;ISO.cam.updateProjectionMatrix();ISO.ren.setSize(W,H);}
+window.addEventListener('resize',isoResize);
+function isoActivate(on){
+  ISO.on=on;
+  if(on){
+    if(!window.THREE){document.getElementById('isoHud').textContent='3D engine failed to load';return;}
+    if(!ISO.init){isoInit();isoResize();buildIsoTools();bindIsoDepth();}
+    isoPoll(); if(!ISO.timer)ISO.timer=setInterval(isoPoll,1200);
+    cancelAnimationFrame(ISO.raf);ISO.raf=requestAnimationFrame(isoLoop);
+  }else{
+    if(ISO.timer){clearInterval(ISO.timer);ISO.timer=null;}
+    cancelAnimationFrame(ISO.raf);
+  }
+}
+
+buildPalette(); bindCanvas(); bindDepth();
 setInterval(poll,500);
-poll();
+setInterval(pollGrid,500);
+poll(); pollGrid();
 </script></body></html>"""
 
 
@@ -1018,6 +1677,20 @@ def main():
     # Autosave to terrarium.db whether fresh or resumed — --fresh overwrites it (skips the
     # LOAD above), so the fresh game becomes what a later plain resume picks up.
     runner = TerrariumRunner(sim, sps=args.sps, save_path=args.persist)
+
+    # DB12: the live LLM saga — a CasterThread narrates each age into sim._llm_saga (fail-soft: if Ollama
+    # is down the feed just stays empty; the game is unaffected). Exposed via build_state -> the Saga tab.
+    try:
+        from collections import deque
+        from saga_cast import CasterThread, DEFAULT_MODEL as _CASTER_MODEL
+        sim._llm_saga = deque(maxlen=12)
+        _caster = CasterThread(sim, sim._llm_saga, model=_CASTER_MODEL,
+                               interval=25.0, lock=runner.lock)
+        _caster.start()
+        print(f"[keeper] SAGA - the chronicler narrates each age via {_CASTER_MODEL} (Ollama; fail-soft)")
+    except Exception as _e:
+        print(f"[keeper] saga narrator unavailable ({type(_e).__name__}) - the Saga tab shows the chronicle only")
+
     app = create_app(runner)
     runner.start()
     import uvicorn

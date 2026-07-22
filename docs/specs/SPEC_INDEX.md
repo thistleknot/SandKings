@@ -9,7 +9,7 @@ contract). Governing decision records live under `docs/decisions/`.
 - **SPEC_BIOME.md** (BI1–BI7) — the closed biome & the panel (Phase 3): the sealed world and its glass.
 - **SPEC_SEASONS_AND_STONE.md** — seasons, scarcity, farming, the oasis, ore, colony learning.
 - **SPEC_WEATHER.md** (W1–W6) — desert weather: storm, hail, cold, flood.
-- **SPEC_STORY_LOG.md** (SL1–SL3) — per-turn JSONL game chronicle (`--log`) + an optional, fail-soft local-LLM saga (`--summarize-every` via Ollama qwen). Opt-in, byte-identical off.
+- **SPEC_STORY_LOG.md** (SL1–SL5) — per-turn JSONL game chronicle (`--log`) + an optional, fail-soft local-LLM saga (`--summarize-every` via Ollama qwen); SL4 spatial hotspots, SL5 sportscast standings & momentum (rising/falling via median-split, both narration paths). Opt-in, byte-identical off.
 - **SPEC_FLOOD_REFUGEE.md** (FR1–FR4, DRAFT) — water's double edge: irrigated crops immune to heat swells (FR1), the flood-refugee state (cut off from tunnels → surface-forage) (FR2), overthrow of the devastated (FR3), and ICE — a hard freeze turns a defensive moat/lake into a walkable bridge, the winter assault opportunity (FR4). Catalogs the already-emergent flood/irrigation mechanics; specs the four gaps.
 - **SPEC_SEMIPERMEABLE.md** (SP1–SP8) — semi-permeable params: a reusable soft-param primitive (distributional scalar `jitter` + logistic `soft_gate`) with the daylight tracer (`sun_effective` drawn per biome-day); identity at neutral (`SUN_JITTER_SD=0`).
 - **SPEC_TIMBER_AND_FLAME.md** — timber, bone & flame: fortifications, organic weapons, decay, fire.
@@ -87,7 +87,7 @@ Governing scope record: `docs/decisions/2026-07-09-intercolony-relations-spectru
 - **SPEC_CHEMICAL_WAR.md** (CW1–CW3) — chemical & Cortés-style deception warfare: poison bombs that bloom a decaying cloud + covert false pheromone trails that lure enemy foragers. Shipped, baseline-ON.
 
 ## Interface, tooling & harness
-- **SPEC_DASHBOARD.md** (DB1–DB8) — the Keeper's Console (web dashboard / API).
+- **SPEC_DASHBOARD.md** (DB1–DB13) — the Keeper's Console (web dashboard / API); DB9 economy toggle, DB10 web-native canvas tile renderer + tabs + click/drag terrain interaction, DB11 isometric CC0-voxel view + 2D/3D depth-peel, DB12 live LLM Saga in the console, DB13 miniature-Minecraft voxel world (flush AO-shaded blocks, sky, Solid/X-ray toggle, per-voxel `keeper_break_block`/`keeper_place_block`), DB14 Surface heightmap-skin toggle, DB15 flat translucent tile-planes (invisible cubes, top-tile-only, see-through layers).
 - **SPEC_LIVE_VIEW.md** — the live terrarium viewer (`live_view.py`): render, HUD, EVENT_TINTS, manager screen.
 - **SPEC_PLAY_KIT.md** (PK1–PK6) — a headless client to drive & test the terrarium.
 - **SPEC_SANDBOX.md** (SB1–SB5) — the sandking sandbox (the escaped-maw play space beyond the glass).

@@ -69,6 +69,43 @@ summed changes), so the chronicler can place the drama.
 which colonies dig/build/fight, some line has a nonempty `hotspots` whose entries match the
 `"<compass> <band>"` vocabulary with positive integer `changes`.
 
+## SL5 — Sportscast standings & momentum (rising vs falling)
+
+Governing intent (user): the summaries should read "sportscasting style… who is rising vs falling and
+differences between prior states." The live caster already diffs prior→now for discrete events (war,
+tech, falls); SL5 adds the missing **ranked, quantitative movement** to BOTH narration paths.
+
+**Richer snapshot (SL1 `_colony_row` gains, all `getattr`-guarded for old pickles):** `territory`
+(= `len(colony.territory)`, the warren's extent), `wealth` (= `currency` + mined `ore` gold+copper),
+`reign` (= `step - founded_step`, the maw's age), `idle` (= `step - last_victory_step`, steps since
+last war win; `null` if never), `castes` (`{unit_type: count}`, the army's composition), `stage`
+(metamorphosis 1/2/3). These are already in the sim (`Colony.__init__`) but were never serialized.
+
+**The tracker (`sim/standings.py`, `Standings`):** pure, deterministic, torch-free, RNG-free. Per
+narration it folds the alive houses' metrics (`units, food, territory, wealth, maw_hp`) into one
+**scale-free STRENGTH** — each metric divided by its window maximum, summed — so no metric's raw units
+dominate. It ranks by STRENGTH and, against the PREVIOUS narration's record, emits per house: `rank`,
+`drank` (rank climbed/fell), `momentum` (STRENGTH delta), and a `label` ∈ {rising ▲, falling ▼,
+steady –, new •}.
+
+**No authored threshold (TOP rule):** a house is `rising`/`falling` only when its STRENGTH delta lies
+beyond the cross-house spread of deltas this turn — the band is `1.4826·MAD(deltas)` (the MAD→σ
+normal-consistency factor, a derived statistical constant, not a tuning knob). A flat field (MAD=0)
+yields band 0 → everything `steady`; a tight field makes a small move register, a volatile field
+absorbs the same absolute move. Turn-over-turn only (stores just the prior rank+strength) — no ring,
+no window-length constant.
+
+Both prompts gain a `STANDINGS (▲ rising / ▼ falling / – steady)` block (`standings.format_standings`)
+BEFORE the event chronicle: a ranked table of house, symbol, rank movement, and the key metrics. The
+batch saga (`story_log._build_prompt`) had no delta treatment at all; the live caster (`saga_cast`)
+gains the quantitative table beside its existing before/now standings.
+
+**Acceptance SL5.** `tests/test_standings.py` (host-runnable, no Ollama): a monotonically-growing house
+labels `rising`, a collapsing one `falling`, a flat one `steady`, and `drank` matches hand-computed
+rank changes, across ≥3 varied fixtures. The derived band responds to spread: the same absolute delta
+is `steady` in a volatile field but `rising` in a tight one. First narration → all `new`, `drank` 0.
+
 ## Constants / files
-- `story_log.py` — `StoryLog`, `snapshot(sim)`, `hotspots` region diff (SL4), the Ollama call. No new sim
-  constants; no `_GATE_NAMES` entry (opt-in, None-by-default, not a sim gate).
+- `story_log.py` — `StoryLog`, `snapshot(sim)`, `_colony_row` (SL5 fields), `hotspots` region diff (SL4),
+  the Ollama call. `standings.py` — `Standings`, `format_standings` (SL5). No new sim constants; no
+  `_GATE_NAMES` entry (opt-in, None-by-default, not a sim gate).

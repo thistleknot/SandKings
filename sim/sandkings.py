@@ -3776,17 +3776,24 @@ class SandKingsSimulation:
         # DP3: grace to the nearest colony
         self._disposition_grace(self._disposition_nearest(x, y), FAV_MANNA)
 
-    def keeper_release(self, species: str):
-        """K1: introduce a garage creature - above the one-incursion rule."""
+    def keeper_release(self, species: str, x: Optional[int] = None, y: Optional[int] = None):
+        """K1: introduce a garage creature - above the one-incursion rule. With (x, y) the pack rains on
+        that spot (the keeper's click-to-place); without, it enters from a random edge as before."""
         if self._hand_stayed():  # PS5: the bound god cannot loose predators
             return
         if species not in KEEPER_FAUNA and species != 'cat':  # AR2 (+ apex cat)
             return
         _, hp, atk, pack, hunt, bounty = FAUNA[species]
         w, h, d = self.world.dimensions
+        at_spot = x is not None and y is not None
+        cx = int(np.clip(x, 2, w - 3)) if at_spot else 0
+        cy = int(np.clip(y, 2, h - 3)) if at_spot else 0
         edge = random.choice(['n', 's', 'e', 'w'])
         for _ in range(random.randint(*pack)):
-            if edge == 'n':
+            if at_spot:                                    # a shower on the chosen cell (small jitter)
+                x, y = (int(np.clip(cx + random.randint(-2, 2), 2, w - 3)),
+                        int(np.clip(cy + random.randint(-2, 2), 2, h - 3)))
+            elif edge == 'n':
                 x, y = random.randint(2, w - 3), 2
             elif edge == 's':
                 x, y = random.randint(2, w - 3), h - 3
@@ -3980,6 +3987,79 @@ class SandKingsSimulation:
                 planted += 1
         if planted:
             self._log_event("The keeper scatters seeds across the sand")
+
+    def keeper_topple(self, x: int, y: int) -> int:
+        """SPEC_DASHBOARD: the keeper's finger knocks a tower/dune down to the surrounding ground
+        (Minecraft/SimCity terrain edit). Everything standing above the neighbours' ground baseline is
+        swept to AIR and disowned — a castle, palisade, granary, or heaped dune flattens; bedrock, glass,
+        and standing water are never destroyed. Returns the voxel count toppled.
+
+        DERIVED knock floor (no authored height): the flatten depth is the MEDIAN terrain height of the
+        8-neighbourhood, so a lone spire falls far while flat ground barely changes — the structure's own
+        prominence sets how much comes down."""
+        if self._hand_stayed():  # PS5: the bound god cannot reach in
+            return 0
+        w, h, d = self.world.dimensions
+        x = int(np.clip(x, 1, w - 2))
+        y = int(np.clip(y, 1, h - 2))
+        neigh = [self.world.terrain_z(nx, ny)
+                 for nx in (x - 1, x, x + 1) for ny in (y - 1, y, y + 1) if (nx, ny) != (x, y)]
+        baseline = int(np.median(neigh)) if neigh else self.world.terrain_z(x, y)
+        keep = {VoxelType.AIR.value, VoxelType.GLASS.value, VoxelType.STONE.value, VoxelType.WATER.value}
+        toppled = 0
+        for z in range(self.world.surface_z(x, y), baseline, -1):   # only what stands above the neighbours
+            if self.world.voxels[x, y, z] in keep:
+                continue
+            self.world.voxels[x, y, z] = VoxelType.AIR.value
+            self.world.ownership[x, y, z] = -1
+            toppled += 1
+        if toppled:
+            for _ in range(2):        # anything perched above the cleared span settles
+                self.world.apply_gravity()
+            self._log_event("The keeper's hand topples a tower")
+            self.keeper_auto = False
+        return toppled
+
+    # SPEC_DASHBOARD DB13: single-voxel edits (the Minecraft break/place loop from the isometric view).
+    # The whitelist of placeable blocks - inert scenery the keeper can sculpt with; excludes live/owned
+    # types (crops, ore, food) that carry sim state.
+    KEEPER_BLOCKS = {
+        'sand': VoxelType.SAND, 'stone': VoxelType.STONE, 'wall': VoxelType.TUNNEL_WALL,
+        'wood': VoxelType.WOOD_WALL, 'castle': VoxelType.CASTLE, 'water': VoxelType.WATER,
+    }
+
+    def keeper_break_block(self, x: int, y: int, z: int) -> bool:
+        """DB13: knock a single voxel out (set it AIR, disowned). Spares the tank glass and the immovable
+        STONE bedrock; no-op when the hand is stayed. Returns True if a block was removed."""
+        if self._hand_stayed():
+            return False
+        if not self.world.in_bounds(x, y, z):
+            return False
+        v = self.world.voxels[x, y, z]
+        if v in (VoxelType.AIR.value, VoxelType.GLASS.value, VoxelType.STONE.value):
+            return False                                   # nothing there / bedrock / the tank wall
+        self.world.set_voxel(x, y, z, VoxelType.AIR)
+        self.world.ownership[x, y, z] = -1
+        self.world.apply_gravity()                         # anything above falls, Minecraft-style
+        self._log_event("The keeper's finger breaks a block")
+        self.keeper_auto = False
+        return True
+
+    def keeper_place_block(self, x: int, y: int, z: int, kind: str = 'sand') -> bool:
+        """DB13: set a single AIR voxel to a whitelisted inert block. No-op off the whitelist, out of
+        bounds, into a non-AIR cell, or when the hand is stayed. Returns True if a block was placed."""
+        if self._hand_stayed():
+            return False
+        vt = self.KEEPER_BLOCKS.get(kind)
+        if vt is None or not self.world.in_bounds(x, y, z):
+            return False
+        if self.world.voxels[x, y, z] != VoxelType.AIR.value:
+            return False                                   # only fill empty air (no overwrite)
+        self.world.set_voxel(x, y, z, vt)
+        self.world.ownership[x, y, z] = -1
+        self._log_event("The keeper's finger sets a block")
+        self.keeper_auto = False
+        return True
 
     def keeper_set_water(self, level: float):
         """BI2: dial the reservoir behind the glass. NOT hand-gated - even a

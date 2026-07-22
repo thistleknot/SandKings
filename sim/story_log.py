@@ -33,6 +33,15 @@ def _colony_row(sim, colony, diplomacy) -> Dict[str, Any]:
         wrath = sim.keeper_attitude(colony) == "wrathful"      # K3: keeper's wrath upon this house (derived)
     except Exception:
         wrath = False
+    step = int(getattr(sim, "step_count", 0))
+    # SL5: army composition (per unit-type count), read the same way build_state does
+    castes: Dict[str, int] = {}
+    for u in colony.units:
+        name = getattr(getattr(u, "unit_type", None), "name", "unit")
+        castes[str(name).lower()] = castes.get(str(name).lower(), 0) + 1
+    ore = getattr(colony, "ore", None) or {}
+    wealth = float(getattr(colony, "currency", 0.0)) + float(ore.get("gold", 0)) + float(ore.get("copper", 0))
+    last_win = int(getattr(colony, "last_victory_step", -10 ** 9))
     return {
         "wrath": bool(wrath),
         "id": colony.colony_id,
@@ -52,6 +61,13 @@ def _colony_row(sim, colony, diplomacy) -> Dict[str, Any]:
         "enlightened": bool(getattr(colony, "enlightened", False)),
         "priests": sum(1 for u in colony.units if getattr(u, "is_priest", False)),
         "techs": sorted(getattr(colony, "techs", set()) or set()),
+        # SL5 sportscast fidelity: the sim already tracks these; they were never serialized.
+        "territory": len(getattr(colony, "territory", ()) or ()),   # the warren's extent
+        "wealth": round(wealth, 1),                                 # grains + mined ore
+        "reign": step - int(getattr(colony, "founded_step", 0)),    # this maw's age
+        "idle": (step - last_win) if last_win > -10 ** 8 else None,  # steps since last war win (None if never)
+        "castes": castes,
+        "stage": int(getattr(colony, "stage", 1)),                 # metamorphosis stage 1/2/3
     }
 
 
@@ -117,8 +133,9 @@ def hotspots(world, prev_voxels, prev_ownership, top: int = 3) -> List[Dict[str,
     return out[:top]
 
 
-def _build_prompt(rows: List[Dict[str, Any]]) -> str:
-    """A bounded chronicler prompt: the season arc, the surviving houses' end-state, and the run of events."""
+def _build_prompt(rows: List[Dict[str, Any]], standings: Optional[Dict[int, Dict[str, Any]]] = None) -> str:
+    """A bounded chronicler prompt: the season arc, the ranked standings movement (SL5), the surviving
+    houses' end-state, and the run of events."""
     a, b = rows[0], rows[-1]
     lines = [
         "You are the chronicler of Sand Kings, a terrarium of intelligent insectoid colonies ruled by",
@@ -127,8 +144,13 @@ def _build_prompt(rows: List[Dict[str, Any]]) -> str:
         "dwell on their wars, betrayals, madness, famines, and the keeper's signs. Prose only, no lists.",
         "",
         f"Season: {a['season']} -> {b['season']}.",
-        "Surviving houses at the end:",
     ]
+    if standings:                                      # SL5: who is rising vs falling, ranked
+        from standings import format_standings
+        table = format_standings(b["colonies"], standings)
+        if table:
+            lines += ["STANDINGS (▲ rising / ▼ falling / – steady, since the prior age):", table, ""]
+    lines.append("Surviving houses at the end:")
     for c in b["colonies"]:
         if c["alive"]:
             lines.append(
@@ -181,6 +203,8 @@ class StoryLog:
         self._last_step: Optional[int] = None    # for the events-since-last-line window
         self._prev_voxels = None                 # SL4: previous logged world.voxels copy
         self._prev_ownership = None              # SL4: previous logged world.ownership copy
+        from standings import Standings          # SL5: turn-over-turn rank + momentum
+        self._standings = Standings()
         print(f"[STORY] logging each turn -> {path}"
               + (f"; saga every {self.summarize_every} via {self.model}"
                  if self.summarize_every else " (JSONL only; --summarize-every to add sagas)"))
@@ -208,8 +232,9 @@ class StoryLog:
     def _summarize(self, rows: List[Dict[str, Any]]) -> None:
         """Fail-soft: an unreachable/absent Ollama prints a skip notice; it never raises into the game."""
         lo, hi = rows[0]["step"], rows[-1]["step"]
+        st = self._standings.update(rows[-1].get("colonies", []))   # SL5: movement since the prior saga
         try:
-            text = _ollama(self.host, self.model, _build_prompt(rows))
+            text = _ollama(self.host, self.model, _build_prompt(rows, st))
         except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
             print(f"[STORY] steps {lo}-{hi}: Ollama unavailable ({type(exc).__name__}) — saga skipped, log intact")
             return

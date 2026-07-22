@@ -226,6 +226,146 @@ the module gates directly.
   assertion outcome. Assert the OFF path restores the exact OFF triple
   (`0.0`, `False`, `False`) so no leak survives even on the happy path.
 
+## DB10 — Web-native tile renderer + direct interaction — DB10.1–DB10.4
+
+Intent (keeper): the browser felt like "the matrix / fonts," removed from the game. Root cause — the
+page never rendered tiles; it built DOM cards from `/api/state` or mirrored a PNG *screenshot* of the
+desktop pygame window (`/api/glyph.png`, 1200 ms). DB10 gives the browser its OWN renderer and
+click/drag terrain interaction, so the game lives in one web interface.
+
+### DB10.1 — Grid endpoint (`GET /api/grid`, `build_grid(sim)`)
+A compact top-down surface grid as INTEGERS, not RGB (the client blits sprites itself). Pure read under
+the lock. Payload: `{w, h, cell:[..], owner:[..], ents:[{x,y,key,owner}], colors:{id:[r,g,b]}, step}`.
+`cell`/`owner` are row-major by x (`index = x*h + y`): `cell` = the top non-air `VoxelType` per column
+(vectorized `argmax`/`take_along_axis`, no per-cell Python loop), `owner` = the colony owning that top
+voxel (-1 unowned). `ents` overlays maws/units/beasts at their surface (x,y) with a sprite `key`
+(`"maw"`, the lowercased unit-type, or `"beast:<species>"`). Guarantee: pure, no mutation, importable
+headless (no pygame).
+
+### DB10.2 — The browser tile renderer (canvas)
+`CONSOLE_HTML` gains a `<canvas id="map">`. Each 500 ms `pollGrid()` reads `/api/grid` and `drawGrid()`
+blits each cell from a **CC0 pixel atlas** (Kenney Roguelike/RPG pack, `roguelikeSheet_transparent.png`,
+968×526, 16×16 tiles, 1px margin → stride 17), tints by owner `colors` (translucent), then draws entity
+glyphs on top. This RETIRES the PNG mirror as the primary view (the "Mirror View" button stays as a
+legacy desktop peek). The atlas is stored at `sim/assets/roguelike_atlas.png` (+ its CC0 `LICENSE.txt`),
+loaded once at import (`ATLAS_PNG`), and served from **`self`** at `GET /api/atlas.png` (the DB1 CSP
+`img-src 'self'` admits it). **Sprite source stays agnostic:** `ATLAS_TILE` maps each `VoxelType` → a
+`[col,row]` on the sheet; entities (Kenney's characters live in a separate pack and read poorly at ~10 px
+anyway) use emoji `UNIT_EMOJI`/`BEAST_EMOJI`; and if the atlas asset is ABSENT (204) or still loading the
+renderer falls back to emoji/`TERRAIN_FILL` — still web-native, zero-asset. Tiles draw at native 16 px
+with `imageSmoothingEnabled=false` (crisp, no blur); the canvas is CSS-scaled to the map column.
+
+### DB10.3 — Tabs
+The body is split into `Terrarium` (map + tool palette + House rail), `Saga`, and `Keeper's Hand` (the
+console bar), toggled by a tab bar (`showTab`). Pure front-end reorg of existing elements — one web
+interface with tabs.
+
+### DB10.4 — Direct interaction (click-to-place, paint-drag, topple)
+A tool palette selects what a canvas click drops at that cell; `cellFromEvent` maps client px → world
+(x,y) via the drawn cell size. `mousedown` places once; `mousemove` while `painting` places along the
+drag path (throttled ~120 ms, de-duped per cell) — a *swath*, not one cell. Tools route to existing
+coordinate endpoints (`food`/`seed`/`water`/`ignite`/`release`) plus:
+- **`keeper_release(species, x, y)`** — optional coords added; with them the pack rains on the clicked
+  cell (jittered) instead of a random edge. `SpeciesBody`/`/api/keeper/release` pass them through.
+- **`keeper_topple(x, y)` + `POST /api/keeper/topple {x,y}`** — the terrain edit. Everything standing
+  above the 8-neighbour ground baseline at (x,y) is swept to AIR and disowned; STONE/GLASS/WATER are
+  never destroyed; gravity settles the remainder. **DERIVED knock floor** (no authored height): the
+  flatten depth is the MEDIAN terrain height of the neighbourhood, so a lone spire falls far while flat
+  ground barely changes — the structure's own prominence sets the depth. No-op when `_hand_stayed()`;
+  disarms `keeper_auto`.
+
+### DB10 Acceptance — tests/test_web_interact.py (headless, no pygame/server)
+`build_grid` returns `w*h` flat arrays of valid voxel/owner ints + in-bounds entities; `keeper_topple`
+flattens a raised owned column while an adjacent natural column is untouched, spares STONE/GLASS, and is
+a no-op with a stayed hand; `keeper_release(species,x,y)` spawns the pack near the cell, not the edge.
+(A TestClient smoke additionally confirms `GET /` carries the canvas + tabs and the new POSTs return
+200.) The whole subsystem is web-only/opt-in-keeper-action → the byte-identical battery is unaffected.
+
+## DB13 — Miniature Minecraft: the isometric voxel world — DB13.1–DB13.5
+
+Intent (keeper): "it's starting to look like minecraft, in fact THATS THE AIM … a miniature version of
+minecraft with tilesets." DB13 turns the DB11 iso view into a playable Minecraft-style voxel world.
+
+### DB13.1 — The Minecraft look
+- **Flush 1.0 cubes** (`isoBox`) — a continuous solid mass, not spaced dice.
+- **Fake ambient occlusion** — per-face brightness baked into the cube's vertex colours by normal (top
+  1.0, N/S 0.8, E/W 0.62, bottom 0.45; `material.vertexColors=true`), so final pixel = CC0 tile ×
+  face-shade × owner tint. This is what makes flat cubes read as lit blocks; needs no new art.
+- **Sky + fog** — a soft day-sky gradient `CanvasTexture` background + matching `THREE.Fog`.
+- Textures remain the DB10 CC0 atlas (`isoMat`, same tile all six faces — fine for a top-down sheet).
+
+### DB13.2 — Translucent default + Solid/X-ray toggle
+Translucent (opacity 0.55, `depthWrite:false`) stays the DEFAULT (the keeper's pick — keeps the "see
+everything at once" x-ray). A `Solid / X-ray` button (`isoToggleSolid`) flips every material to
+opacity 1.0 / `depthWrite:true` and back by clearing the `ISO.mats` cache and re-running `isoBuild`.
+
+### DB13.3 — 3D depth-peel
+`build_voxels(sim, zmax)` peels the top layers (only `z <= zmax`, re-culled against the cut) exactly as
+`build_grid` does for 2D; `GET /api/voxels?zmax=` + an iso z-slider strip-mine down to the tunnels while
+opaque. Entities above the cut are dropped.
+
+### DB13.4 — The break/place loop (per-voxel keeper primitives)
+Two new sim verbs (`sandkings.py`, guarded like `keeper_topple`):
+- `keeper_break_block(x,y,z)` → set the voxel AIR + disown + gravity-settle. **Require:** in-bounds,
+  hand not stayed. **Guarantee:** STONE (bedrock) and GLASS (tank) are never broken; nothing else in the
+  tick changes. Returns True on removal.
+- `keeper_place_block(x,y,z,kind)` → set an AIR voxel to a whitelisted inert block
+  (`KEEPER_BLOCKS` = sand/stone/wall/wood/castle/water). **Require:** in-bounds, AIR target, `kind` on the
+  whitelist, hand not stayed. **Guarantee:** never overwrites a filled cell; owner set to −1.
+- Endpoints `POST /api/keeper/break {x,y,z}` and `POST /api/keeper/place {x,y,z,kind}` (mirror `topple`).
+
+**3D picking:** each solid `InstancedMesh` stores `userData.vox[instanceId] = [x,y,z]`; a `Raycaster` on
+`ISO.solidGroup` (click, not drag) returns `{instanceId, face}`. Break = the picked voxel; Place = the
+voxel plus the face normal mapped back to voxel axes (scene X=x, Y=z, Z=y). A 3D tool palette
+(Look/Break/Sand/Stone/Wall/Water) plus the Solid toggle drives it; a successful POST triggers an
+immediate `isoPoll`.
+
+### DB13.5 — Live LLM Saga in the web console (DB12)
+The web server now starts a `saga_cast.CasterThread` (default `qwen3.5-oc:4b`, 25 s interval) narrating
+each age into `sim._llm_saga`; `build_state` exposes it as `saga_llm` and the Saga tab renders the LLM
+prose above the event chronicle. Fail-soft: no Ollama → empty feed, game unaffected.
+
+### DB13 Acceptance — tests/test_web_interact.py (headless) + live check
+`build_voxels(zmax)` peels (strictly fewer voxels, none above the cut); `keeper_break_block` clears a
+soft voxel and spares STONE/GLASS; `keeper_place_block` fills AIR only and honours the whitelist; both
+no-op with a stayed hand. Live (Playwright): the Iso tab renders lit flush blocks under a sky, the
+Solid/X-ray toggle and z-slider work, and a click in Break mode POSTs `/api/keeper/break` (200) that
+removes the picked block on the next poll. Web-only + keeper actions → the battery stays byte-identical.
+
+## DB14 — Surface mode (heightmap skin)
+
+Intent (keeper): "JUST the top level — this will allow a better view from the side." The full exposed-face
+shell stacks tall and walls off the interior from a side angle. `build_voxels(sim, surface=True)` instead
+emits **one block per column at its own height** — the top non-air voxel — a one-block-thick heightmap
+skin (~w·h cubes) that reads as a Minecraft *landscape surface* from the isometric side view. Exposed via
+`GET /api/voxels?surface=1` and a **Surface / Full** toggle in the iso tools (`isoToggleSurface`);
+composes with the `zmax` depth-peel. Full (exposed shell) remains the default; Surface is one click away.
+
+**Acceptance (DB14, tests/test_web_interact.py):** `surface=True` emits ≤ w·h blocks, strictly fewer than
+Full, one per column, with heights that vary (follows the relief, not a flat slab).
+
+## DB15 — Flat translucent tile-planes (the real ask; supersedes DB13's opaque cubes)
+
+Intent (keeper, verbatim): "the cubes are invisible, only the surface has an image, and everything that
+is solid is translucent … everything should be translucent to some degree. This way I can see
+aggregation through tunnels properly, else surface would block what's underneath." — i.e. NOT solid
+cubes. The DB13 opaque Minecraft-cube look (flush cubes, fake-AO vertex shading, Solid/X-ray toggle) was
+a misread and is **removed**.
+
+The voxel is now an **invisible cube carrying a single flat horizontal tile at its top** (`isoTile` — a
+unit `PlaneGeometry` rotated to face up), rendered **unlit, translucent** (`MeshBasicMaterial`,
+opacity ~0.5, `depthWrite:false`, `DoubleSide`) with the CC0 tile as its map. Stacked across z, the
+translucent tiles blend so density/aggregation and tunnels read *through* the surface. Life (maws/units/
+beasts) stays as opaque markers so it's visible inside the translucent terrain.
+
+**Data:** `build_voxels(sim, volume=True)` emits EVERY solid voxel (no exposed-face cull) so every layer
+has a tile; `GET /api/voxels?volume=1` is the iso default. The **Surface only** toggle
+(`?surface=1`, DB14) drops to just the top tile per column; the `zmax` peel still slices. The old
+Solid/X-ray toggle is gone (everything is translucent by design).
+
+**Acceptance (DB15, tests/test_web_interact.py):** `volume=True` emits strictly more voxels than the
+exposed shell and than the surface skin (every solid layer present).
+
 ## Status / Reconciliation
 - Drafted + implemented 2026-07-09 (same session). Delta:
   - build_state coerces every numeric field to native Python
@@ -246,3 +386,13 @@ the module gates directly.
   switch, not a welfare wand); (c) OFF restores CAPTURE_CHANCE=0.0 by
   value; (d) EC3 finally-restore is mandatory to protect the shared
   single-process test battery.
+- DB10 drafted + implemented 2026-07-20. Web-native canvas tile renderer
+  (`/api/grid` + `build_grid`), tabs, tool palette, click/drag placement,
+  `keeper_topple` terrain edit + coordinate `keeper_release`. Validated
+  tests/test_web_interact.py (5) + TestClient smoke; full battery 90/0.
+- DB10 atlas landed 2026-07-21. The CC0 Kenney Roguelike/RPG spritesheet is
+  now embedded (`sim/assets/roguelike_atlas.png`, 94 KB, CC0 1.0) and served
+  from `self` at `/api/atlas.png`; `ATLAS_TILE` maps every VoxelType to a
+  sheet cell, terrain renders as real pixel art (crisp, native 16 px),
+  entities stay emoji, emoji fallback preserved. Live-verified via Playwright
+  (textured desert: sand/stone strata/cactus/structures render + tint).

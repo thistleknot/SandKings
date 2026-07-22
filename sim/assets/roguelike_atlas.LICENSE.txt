@@ -1,0 +1,26 @@
+Kenney Roguelike/RPG pack -- spritesheet roguelikeSheet_transparent.png (968x526, 16x16 tiles, 1px margin).
+Source: https://kenney.nl/assets/roguelike-rpg-pack  |  License: CC0 1.0 Universal (public domain).
+
+
+###############################################################################
+
+
+	Roguelike pack
+	by Kenney Vleugels for Kenney (www.kenney.nl)
+	with help by Lynn Evers (Twitter: @EversLynn)
+
+			------------------------------
+
+	License (Creative Commons Zero, CC0)
+	http://creativecommons.org/publicdomain/zero/1.0/
+
+	You may use these graphics in personal and commercial projects.
+	Credit (Kenney or www.kenney.nl) would be nice but is not mandatory.
+
+			------------------------------
+
+	Donate:   http://donate.kenney.nl/
+	Request:  http://request.kenney.nl/
+
+
+###############################################################################

@@ -33,6 +33,7 @@ def standings(rec):
             flags.append("under the keeper's WRATH")
         out.append(
             f"{c['house']}(gen{c['gen']}: {c['units']} units, granary {c.get('food', 0):.0f}, "
+            f"territory {c.get('territory', 0)}, wealth {c.get('wealth', 0):.0f}, "
             f"maw-health {c['maw_hp']}, {c.get('priests', 0)} priests, {len(c.get('techs', []))} techs, "
             f"comprehension {c.get('confidence', 0):.2f}, faith {c.get('keeper', 0.5):.2f}, "
             f"{'at war' if c.get('at_war') else 'at peace'}"
@@ -70,13 +71,20 @@ def delta(prev, cur):
     return ev
 
 
-def narrate(host, model, prev, cur, events, thoughts=""):
+def narrate(host, model, prev, cur, events, thoughts="", movement=None):
     """Return 2-4 sentences calling the ROLLING WINDOW between BEFORE and NOW, or '' on any failure (fail-soft).
-    The LLM is shown both states and deciphers the movement itself — where the ball went, who leads/falls."""
+    The LLM is shown both states, a ranked standings-movement table (SL5), and deciphers the movement — who
+    leads, who is rising, who is falling. `movement` is a `standings.Standings.update` result."""
     wx = ", ".join(cur.get("weather", [])) or "clear skies"
     cond = (f"weather: {wx}; water {int(cur.get('water', 0.6) * 100)}%"
             + ("; DROUGHT (the keeper withholds)" if cur.get("drought") else "")
             + (f"; dole {int(cur.get('dole', 1.0) * 100)}%"))
+    board = ""
+    if movement:
+        from standings import format_standings
+        tbl = format_standings(cur.get("colonies", []), movement)
+        if tbl:
+            board = ("STANDINGS (▲ rising / ▼ falling / – steady this age):\n" + tbl + "\n")
     prompt = (
         "You chronicle the AGES of a MEDIEVAL terrarium of sentient insectoid colonies — ant-hives with kings, "
         "priests, catapults, tunnels, granaries, water and weather and tech (irrigation, gunpowder). They live out "
@@ -89,6 +97,7 @@ def narrate(host, model, prev, cur, events, thoughts=""):
         "sentences. Name the houses; ground it in the tank (sand, tunnels, the maw). No lists.\n\n"
         f"THE AGE: Year {cur.get('year')}, {cur.get('season')} season, steps {prev.get('step')}->{cur.get('step')}.\n"
         f"CONDITIONS: {cond}.\n"
+        f"{board}"
         f"START OF AGE: {standings(prev)}\n"
         f"NOW:          {standings(cur)}\n"
         f"HAPPENINGS THIS AGE: {'; '.join(events) if events else 'an uneasy lull, no blood spilled'}.\n"
@@ -122,6 +131,8 @@ class CasterThread(threading.Thread):
         self.lock = lock                      #   contention, so the sim never stutters unless you're watching)
         self._prev = None
         self._stop = False
+        from standings import Standings        # SL5: quantitative rank + momentum for the live prompt
+        self._standings = Standings()
 
     def stop(self):
         self._stop = True
@@ -176,7 +187,8 @@ class CasterThread(threading.Thread):
                 self._prev = cur
                 continue
             events = delta(self._prev, cur) + list(cur.get("events", []))    # structural moves ++ the window's drama
-            text = narrate(self.host, self.model, self._prev, cur, events, thoughts)
+            st = self._standings.update(cur.get("colonies", []))             # SL5: rising/falling this age
+            text = narrate(self.host, self.model, self._prev, cur, events, thoughts, movement=st)
             if text:
                 self.out.append((cur.get("step"), cur.get("year"), cur.get("season"), text))
             self._prev = cur
