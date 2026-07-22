@@ -4,6 +4,30 @@ Status: SPEC (design-before-build). Gated → battery byte-identical off when bu
 (2026-07-19): measure whether features add value in terms of a spawn's SURVIVAL, track the longevity RL objective
 ONLINE (no future-state prediction), and split the objective by whether a unit can propagate its genes.
 
+## Bitter-Lesson reconciliation (2026-07-22) — DE-SCOPE the within-life gradient learner
+
+An SME's Bitter-Lesson critique of an alpha-beta chess engine translates directly here and CORROBORATES this
+session's H2 measurement (within-life maw-RL is inert; the GA is what moves fitness [[frozen-fm-router-feudal-brain]]).
+Mapping: chess's **alpha-beta search = compute multiplier** ↔ DRQ's **GA (evolution) = the policy-improvement
+operator**; "don't add a policy head / actor-critic / DQN when the search is your improvement operator" ↔ don't build a
+**within-life gradient LEARNER** when the GA already improves the controller.
+
+**Caveat (where the analogy breaks):** chess has *search at inference*, so a policy head is redundant; DRQ has **no
+inference-time search** — the brain IS the inference-time controller and must exist. So the correction is NOT "drop the
+actor," it is "the actor exists but is improved **genetically (GA)**, not by a within-life gradient update."
+
+Therefore, the "Architecture: ACTOR-CRITIC" and L2/L3 sections below are **AMENDED**:
+- **KEEP L1** unchanged — feature-lift measurement IS the Bitter Lesson operationalised ("a feature that can't show
+  survival lift isn't earning its compute").
+- **KEEP** the per-lineage decaying-cumulative-log-lifespan as the GA's **fitness / selection anchor** (the outcome
+  anchor = drq's TDLeaf-outcome analog), and the **eligibility trace ONLY as a within-life credit-assignment
+  MEASUREMENT** feeding feature-lift and selection.
+- **PARK / DROP the within-life online AC(λ) LEARNER** (spawn = a fast within-life gradient actor; two-timescale;
+  A3C pooling; staleness monitor). The spec's own two-timescale GUARD already concedes a slow critic is safe *only if
+  pre-evolved-accurate* — take that to its conclusion: the controller stays a **fixed, GA-evolved warm-start**
+  within-life; no from-zero within-life gradient learner. This removes the "redundant DQN machinery" the Bitter Lesson
+  warns against and matches H2's measured inertness. Read the AC(λ) design below as PARKED-for-reference, not the build.
+
 ## The load-bearing question (and its grounded answer)
 
 **"Can we measure fitness / gene-propagation online, without predicting future states (MCTS/minimax need rollouts)?"**
@@ -135,10 +159,15 @@ keeper's insight that the trace idea and actor-critic are the SAME algorithm (AC
     +45%; L1 replaces that with a cadence-independent mouse verdict. Zero `sandkings.py` change; byte-identical.
   - **The existing `tools/lift_antenna_survival.py` (full-game A/B) is DEMOTED to a later, single confirmatory check**
     — the final in-game validation AFTER the mouse verdict, never the debugging loop ([[mouse-model-testing]]).
-- **L2:** per-spawn online survival trace (eligibility trace over `steps_alive`), replacing/augmenting the raw fitness
-  score with a trace-credited longevity signal; derived γ/λ.
+- **L2 (AMENDED — measurement, not a gradient learner):** a per-spawn online survival **eligibility trace** over
+  `steps_alive` that CREDITS the genes/features that kept a unit alive, folded into the **GA's fitness score** (not an
+  online policy-gradient update on a within-life actor). Derived γ/λ. This keeps the cheap online credit signal H2's
+  budget allows while dropping the inert within-life learner.
 - **L3:** the two-tier split — the per-lineage decaying cumulative of log-lifespans `V ← γ·V + log(1+lifespan)` carried
-  on the maw/genome for propagators, raw within-life count for common spawns; wire into selection/fold; derived γ.
+  on the maw/genome for propagators, raw within-life count for common spawns; wired into **GA selection/fold** (the
+  fitness anchor); derived γ. UNCHANGED by the de-scope — this was always a selection target, not a within-life learner.
+- **PARKED (not on the build path):** the online AC(λ) actor-critic *learner* (§ "Architecture: ACTOR-CRITIC"). Kept
+  for reference; revisit only if a mouse ever shows within-life gradient RL earns survival-lift over the GA warm-start.
 
 ## Provenance
 

@@ -43,7 +43,8 @@ contract). Governing decision records live under `docs/decisions/`.
 - **SPEC_AUGMENTS.md** (AUG1–AUG5) — earned KV-cache memory augments (awakened only).
 - **SPEC_SKIRMISH_COMBAT.md** (I1–I2b) — learned antenna-frequency kin-recognition combat + Spartan self-culling; Boltzmann strike over a heritable genetic instinct. I1+I2 shipped, baseline-ON.
 - **SPEC_COMPREHENSION_RL.md** — the Tongue catalyzes the maw's survival objective (comprehension → farm/cooperate/economize → technology). I1+I2(reduced) shipped, baseline-ON.
-- **SPEC_LONGEVITY_FITNESS.md** — online longevity fitness via eligibility traces + two-tier survival objective + feature-lift measurement; recasts the PEFT stack as actor-critic. DESIGNED, not yet built (L1→L3).
+- **SPEC_LONGEVITY_FITNESS.md** — online longevity fitness via eligibility traces + two-tier survival objective + feature-lift measurement. DESIGNED (L1 = build-next). Bitter-Lesson reconciliation (2026-07-22): the GA is the policy-improvement operator; L1 + lineage-fitness anchor + trace-as-measurement KEPT, the within-life online actor-critic *learner* PARKED (matches H2's measured inertness).
+- **SPEC_FEATURES.md** — the Bitter Lesson for the brain's input: kill hand-derived composites + authored `/K` caps (the `stats` vector at `sandkings.py:2709-2730`), keep low-dim environmental primitives, push aggregates down to raw sparse occupancy indicators over the frozen Kanerva/ZCA substrate (DRQ's NNUE-halfKP boundary). Mouse/L1-falsifiable.
 - **SPEC_NEAT.md** — NEAT evolves the readout adapter's connectivity topology, RL learns the weights. Increment 1 shipped, baseline-ON; Increment 2 (add_node / speciation) pending.
 - **SPEC_JLENS.md** — the colony J-lens: read (and steer) a colony's unspoken thoughts. Shipped, baseline-ON.
 - **SPEC_BREATH.md** — the breathing net: evolvable capacity as a floating, semi-permeable, log-scaled, annealed quantity. Shipped, baseline-ON.
