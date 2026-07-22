@@ -1260,7 +1260,9 @@ const ATLAS_TILE={1:[8,0],2:[7,0],4:[54,15],5:[49,9],6:[24,12],7:[6,0],8:[3,9],9
   17:[20,12],18:[0,0],19:[22,9],20:[23,10],21:[53,12]};
 const ATLAS_T=16, ATLAS_S=17;
 let atlas=new Image(), atlasReady=false;
-atlas.onload=function(){atlasReady=true;drawGrid();}; atlas.onerror=function(){atlasReady=false;};
+atlas.onload=function(){atlasReady=true;drawGrid();
+  if(typeof ISO!=='undefined'&&ISO.on){ISO.mats={};isoPoll();}};   // upgrade iso terrain to sliced tiles
+atlas.onerror=function(){atlasReady=false;};
 atlas.src='/api/atlas.png';
 const UNIT_EMOJI={worker:'🐜',forager:'🐜',soldier:'⚔️',scout:'🔭',priest:'🕯️',queen:'👑'};
 const BEAST_EMOJI={cricket:'🦗',ant:'🐜',fly:'🪰',small_spider:'🕷️',spider:'🕷️',scorpion:'🦂',
@@ -1424,33 +1426,29 @@ function isoGrow(mesh,cap,geom,mat){
   m.userData.cap=Math.ceil(cap*1.3)+512;m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   ISO.scene.add(m);return m;
 }
-function isoTileGeom(type){
-  // an up-facing unit plane whose UVs are BAKED to this voxel type's tile in the CC0 sheet, so ONE shared
-  // atlas material (loaded once) textures every type — no per-material texture cloning (the bug that made
-  // tiles render as flat colour). Types without a tile get a plain plane + a palette-colour material.
-  if(ISO.geoms[type])return ISO.geoms[type];
-  const g=new THREE.PlaneGeometry(1,1);g.rotateX(-Math.PI/2);
+function isoTile(){
+  // ONE shared up-facing unit plane; each voxel type gets its own tile texture (default UVs 0..1).
+  if(ISO._tile)return ISO._tile;
+  const g=new THREE.PlaneGeometry(1,1);g.rotateX(-Math.PI/2);ISO._tile=g;return g;
+}
+function isoTileMat(type){
+  // per voxel-type material whose texture is the tile SLICED out of the already-loaded 2D `atlas` image
+  // (the exact reliable path the 2D map + emoji use — no TextureLoader/shared-UV timing bug). Falls back
+  // to a flat palette colour (uncached) until the atlas image is ready, then upgrades.
   const a=ATLAS_TILE[type];
-  if(a){const u0=a[0]*17/968,u1=(a[0]*17+16)/968,v0=1-(a[1]*17+16)/526,v1=1-(a[1]*17)/526;
-    const uv=g.getAttribute('uv');
-    for(let i=0;i<uv.count;i++){uv.setXY(i,u0+uv.getX(i)*(u1-u0),v0+uv.getY(i)*(v1-v0));}
-    uv.needsUpdate=true;}
-  ISO.geoms[type]=g;return g;
-}
-function isoAtlasMat(){
-  // the single shared, translucent, unlit atlas material — loads once so ALL tiles appear together;
-  // alphaTest drops the sheet's transparent margins; depthWrite off so stacked layers blend.
-  if(ISO._amat)return ISO._amat;
-  ISO._amat=new THREE.MeshBasicMaterial({map:ISO.atlasTex,transparent:true,opacity:ISO.tileOpacity,
-    depthWrite:false,side:THREE.DoubleSide,alphaTest:0.12});
-  return ISO._amat;
-}
-function isoPlainMat(type){
-  if(ISO.mats[type])return ISO.mats[type];
-  const p=(ISO._pal&&ISO._pal[type])||[120,120,120];
-  const m=new THREE.MeshBasicMaterial({color:new THREE.Color(p[0]/255,p[1]/255,p[2]/255),
+  if(a&&typeof atlasReady!=='undefined'&&atlasReady){
+    if(ISO.mats[type])return ISO.mats[type];
+    const c=document.createElement('canvas');c.width=c.height=16;
+    const x=c.getContext('2d');x.imageSmoothingEnabled=false;
+    x.drawImage(atlas,a[0]*17,a[1]*17,16,16,0,0,16,16);            // cut this tile from the CC0 sheet
+    const tex=new THREE.CanvasTexture(c);tex.magFilter=THREE.NearestFilter;tex.minFilter=THREE.NearestFilter;
+    const m=new THREE.MeshBasicMaterial({map:tex,transparent:true,opacity:ISO.tileOpacity,
+      depthWrite:false,side:THREE.DoubleSide});
+    ISO.mats[type]=m;return m;
+  }
+  const p=(ISO._pal&&ISO._pal[type])||[120,120,120];              // atlas not ready (or no tile): flat colour
+  return new THREE.MeshBasicMaterial({color:new THREE.Color(p[0]/255,p[1]/255,p[2]/255),
     transparent:true,opacity:ISO.tileOpacity,depthWrite:false,side:THREE.DoubleSide});
-  ISO.mats[type]=m;return m;
 }
 // ---- creatures as emoji sprites (the CC0 terrain pack has NO animals; emoji names them all) ----
 const ENT_EMOJI={cat:'🐈',mouse:'🐁',rodent:'🐁',rabbit:'🐇',squirrel:'🐿️',cricket:'🦗',ant:'🐜',
@@ -1492,11 +1490,12 @@ function isoBuild(D){
   if(ISO.solidGroup){ISO.scene.remove(ISO.solidGroup);
     ISO.solidGroup.children.forEach(function(c){if(c.dispose)c.dispose();});}
   ISO.solidGroup=new THREE.Group();ISO.scene.add(ISO.solidGroup);
+  const geom=isoTile();
   const dum=_dummy3,col=_col3,buckets={};
   for(let i=0;i<n;i++){const ty=t[i];(buckets[ty]||(buckets[ty]=[])).push(i);}
   for(const ty in buckets){
-    const idx=buckets[ty],hasTile=ATLAS_TILE[+ty];
-    const mesh=new THREE.InstancedMesh(isoTileGeom(+ty),hasTile?isoAtlasMat():isoPlainMat(+ty),idx.length);
+    const idx=buckets[ty];
+    const mesh=new THREE.InstancedMesh(geom,isoTileMat(+ty),idx.length);
     const vmap=new Array(idx.length);
     for(let k=0;k<idx.length;k++){const i=idx[k];
       dum.position.set(xs[i]-cx+0.5,zs[i]+0.5,ys[i]-cy+0.5);dum.updateMatrix();mesh.setMatrixAt(k,dum.matrix);
