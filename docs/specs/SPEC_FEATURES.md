@@ -95,6 +95,32 @@ readout shallow (SPEC_BREATH). The maw-RL obs cleanup is cosmetic (removes autho
 [[no-authored-threshold-constants]] from an inert path) — worth doing for hygiene, but NOT a fitness win
 and NOT L1-passing, so it does not ship under the FE4 criterion. Decision surfaced to the user.
 
+## (a)/(b) AUDIT + DISPOSITION (2026-07-22): the fitness path is already clean — no build ships
+
+Tested both re-scope options end to end:
+
+**(a) GA-trained Kanerva readout input — AUDITED CLEAN.** The readout consumes only the Kanerva sparse code
+(`neural_hive.py` forward: input→ZCA→Kanerva→sparse readout; nothing hand-derived concatenated). Its raw
+sensory input `encode_soldier_state` (40-dim) is already the Bitter-Lesson representation: `[12:39]` is a raw
+3×3×3 local voxel OCCUPANCY patch (halfKP-style), `[0:11]` raw geometry normalised by STRUCTURAL world dims,
+health a raw ratio. The ONLY authored `/K` is `[39] food_stored/100.0` (neural_hive.py:528) — but it is a
+constant input SCALE, and with NO frozen learned basis present the ZCA whitener is online-observing, which
+provably ABSORBS a constant scale (running mean/cov). So it has ZERO behavioural effect: not a live tuning
+constant in the [[no-authored-threshold-constants]] sense (that rule targets behavioural thresholds like
+400/3/20), just a cosmetic pre-scale whitening nullifies. Optional one-line cosmetic removal exists (feed raw
+`food_stored`, gated, byte-identical off) but it changes no behaviour — leave working code alone (surgical).
+
+**(b) maw-RL obs cleanup — HYGIENE ON A DEAD PATH.** The thermometer failed L1 (above); a hygiene-only rewrite
+that strips the `/K` caps + affordance-levels feeds the maw-RL learner H2 proved inert, so it has zero in-game
+fitness effect. Its `min(x/K,cap)` caps DO saturate (real info loss) but on a learner that doesn't learn.
+
+**Disposition: NO build ships (neither (a), (b), nor a hybrid).** The valuable result is the CONFIRMATION that
+DRQ's fitness-moving path already satisfies the Bitter Lesson on all three counts — raw-sparse input (occupancy
+patch), shallow readout (SPEC_BREATH), GA as the search operator (SPEC_LONGEVITY_FITNESS reconciliation). There
+is nothing to fix for fitness; DRQ was already ~aligned. The only residual authored constant on the live path
+(`food/100`) is behaviourally inert by whitening-invariance. This thread's output is the audit + the L1 mouse
+guardrail, not a code change.
+
 ## Constants / files
 - `sim/sandkings.py` (~2709-2730, the `stats` builder; ~2733 the obs_dim rebuild) — the only observation-construction
   site to change. `sim/neural_hive.py` (ZCA/Kanerva) unchanged — it is already the correct sparse boundary.
