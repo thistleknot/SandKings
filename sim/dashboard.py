@@ -1392,7 +1392,10 @@ function isoInit(){
   sctx.fillStyle=sg;sctx.fillRect(0,0,2,256);
   ISO.scene.background=new THREE.CanvasTexture(sky);
   ISO.scene.fog=new THREE.Fog(0x44566f,70,300);
-  ISO.tileOpacity=0.85;                                            // tiles readable; tunnels still show as gaps
+  ISO.tileOpacity=0.85;                                            // fallback opacity (palette / non-graded tiles)
+  // Depth-graded opacity: the SURFACE (topmost voxel per column) is the strongest so looking straight down
+  // reads as solid ground; deeper layers fade so tunnels/gaps in the surface still reveal the interior.
+  ISO.surfOpacity=0.97; ISO.subOpacity=0.34;
   ISO.atlasTex=new THREE.TextureLoader().load('/api/atlas.png',function(){ // re-render once the CC0 sheet loads
     if(ISO.on){cancelAnimationFrame(ISO.raf);ISO.raf=requestAnimationFrame(isoLoop);}});
   ISO.atlasTex.magFilter=THREE.NearestFilter;ISO.atlasTex.minFilter=THREE.NearestFilter;
@@ -1436,25 +1439,26 @@ function isoTile(){
   if(ISO._tile)return ISO._tile;
   const g=new THREE.PlaneGeometry(1,1);g.rotateX(-Math.PI/2);ISO._tile=g;return g;
 }
-function isoTileMat(type, tile){
+function isoTileMat(type, tile, opacity){
   // per voxel-type material whose texture is the tile SLICED out of the already-loaded 2D `atlas` image
   // (the exact reliable path the 2D map + emoji use — no TextureLoader/shared-UV timing bug). Falls back
   // to a flat palette colour (uncached) until the atlas image is ready, then upgrades.
+  const op=(opacity!==undefined)?opacity:ISO.tileOpacity;
   const a=tile||ATLAS_TILE[type];                                 // explicit variant tile, else the type's base
   if(a&&typeof atlasReady!=='undefined'&&atlasReady){
-    const key=type+':'+a[0]+','+a[1];                             // cache per (type,tile) so variants coexist
+    const key=type+':'+a[0]+','+a[1]+':'+op;                      // cache per (type,tile,opacity) so all coexist
     if(ISO.mats[key])return ISO.mats[key];
     const c=document.createElement('canvas');c.width=c.height=16;
     const x=c.getContext('2d');x.imageSmoothingEnabled=false;
     x.drawImage(atlas,a[0]*17,a[1]*17,16,16,0,0,16,16);            // cut this tile from the CC0 sheet
     const tex=new THREE.CanvasTexture(c);tex.magFilter=THREE.NearestFilter;tex.minFilter=THREE.NearestFilter;
-    const m=new THREE.MeshBasicMaterial({map:tex,transparent:true,opacity:ISO.tileOpacity,
+    const m=new THREE.MeshBasicMaterial({map:tex,transparent:true,opacity:op,
       depthWrite:false,side:THREE.DoubleSide});
     ISO.mats[key]=m;return m;
   }
   const p=(ISO._pal&&ISO._pal[type])||[120,120,120];              // atlas not ready (or no tile): flat colour
   return new THREE.MeshBasicMaterial({color:new THREE.Color(p[0]/255,p[1]/255,p[2]/255),
-    transparent:true,opacity:ISO.tileOpacity,depthWrite:false,side:THREE.DoubleSide});
+    transparent:true,opacity:op,depthWrite:false,side:THREE.DoubleSide});
 }
 // ---- creatures as emoji sprites (the CC0 terrain pack has NO animals; emoji names them all) ----
 const ENT_EMOJI={cat:'🐈',mouse:'🐁',rodent:'🐁',rabbit:'🐇',squirrel:'🐿️',cricket:'🦗',ant:'🐜',
@@ -1498,16 +1502,21 @@ function isoBuild(D){
   ISO.solidGroup=new THREE.Group();ISO.scene.add(ISO.solidGroup);
   const geom=isoTile();
   const dum=_dummy3,col=_col3,buckets={};
-  // bucket by (type, per-cell variant): a variant type splits into sub-buckets so its expanse is textured
+  // topmost voxel z per column: that voxel is the SURFACE (opaque); everything below fades (see-through)
+  const topz={};
+  for(let i=0;i<n;i++){const ck=xs[i]*4096+ys[i];if(zs[i]>(topz[ck]===undefined?-1:topz[ck]))topz[ck]=zs[i];}
+  // bucket by (type, per-cell variant, surface/sub): variants texture the expanse; surface tier stays opaque
   for(let i=0;i<n;i++){
     const ty=t[i],vs=ATLAS_VARIANTS[ty];
+    const surf=(zs[i]===topz[xs[i]*4096+ys[i]]);
     let key=ty,tile=null;
     if(vs){const vi=tileHash(xs[i],ys[i])%vs.length;tile=vs[vi];key=ty+'#'+vi;}   // stable per-cell pick
-    (buckets[key]||(buckets[key]={ty:ty,tile:tile,ids:[]})).ids.push(i);
+    key+=surf?'|s':'|d';
+    (buckets[key]||(buckets[key]={ty:ty,tile:tile,surf:surf,ids:[]})).ids.push(i);
   }
   for(const key in buckets){
     const bk=buckets[key],idx=bk.ids;
-    const mesh=new THREE.InstancedMesh(geom,isoTileMat(bk.ty,bk.tile),idx.length);
+    const mesh=new THREE.InstancedMesh(geom,isoTileMat(bk.ty,bk.tile,bk.surf?ISO.surfOpacity:ISO.subOpacity),idx.length);
     const vmap=new Array(idx.length);
     for(let k=0;k<idx.length;k++){const i=idx[k];
       dum.position.set(xs[i]-cx+0.5,zs[i]+0.5,ys[i]-cy+0.5);dum.updateMatrix();mesh.setMatrixAt(k,dum.matrix);
