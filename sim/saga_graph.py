@@ -126,6 +126,7 @@ class SagaState(TypedDict, total=False):
     events: List[str]
     board: str
     thoughts: str
+    prev_saga: str
     maw_text: str
     manager_text: str
     herald_text: str
@@ -190,16 +191,21 @@ def _chronicler_node(state: SagaState) -> Dict[str, Any]:
         if v:
             parts.append(f"{label}:\n{v}")
     dispatches = "\n".join(parts) or "the houses are quiet this age"
+    prev = (state.get("prev_saga") or "").strip()
+    cont = (f"PREVIOUS AGE (continue the story FROM here — do not repeat it, carry it forward):\n{prev}\n\n"
+            if prev else "")
     prompt = (
-        "You are the terse chronicler of a war between insectoid ant-hive kingdoms (kings, catapults, tunnels, "
-        "granaries). Write the chronicle of this age from the notes below.\n\n"
+        "You are the terse chronicler of an ongoing war between insectoid ant-hive kingdoms (kings, catapults, "
+        "tunnels, granaries). Write the NEXT age of the chronicle from the notes below.\n\n"
         "HARD RULES:\n"
-        "- EXACTLY 3 sentences. Each under 20 words. Plain and grim, like a history, not a fantasy novel.\n"
-        "- Name only the 2-3 houses that MATTER this age (who warred, fell, rose, or starved). Use house NAMES "
+        "- 3 to 4 sentences. Each under 20 words. Plain and grim, like a history, not a fantasy novel.\n"
+        "- OPEN with the biggest change since last age — who ROSE or FELL in the standings (the ^/v marks).\n"
+        "- Name only the 2-3 houses that MATTER this age (who rose, fell, warred, or starved). Use house NAMES "
         "exactly as written; never write 'Colony 1' or a number.\n"
         "- Ban these words: sealed, glass, tank, cage, trapped, suffocating, shadow, void. No adjective stacking, "
         "no numbers/percentages, no lists.\n"
-        "- Only use facts in the notes. Do not invent.\n\n"
+        "- Only use facts in the notes. Do not invent. If it continues the previous age, make the thread clear.\n\n"
+        f"{cont}"
         f"{state.get('board', '')}"
         f"WHAT HAPPENED: {'; '.join(state.get('events') or []) or 'an uneasy lull'}.\n"
         f"THE HOUSES' VOICES:\n{dispatches}\n")
@@ -223,9 +229,10 @@ def _build_graph(StateGraph, START, END):
 def build_saga(sim, prev: Dict[str, Any], cur: Dict[str, Any], events: List[str],
                standings: Optional[Dict[int, Dict[str, Any]]] = None, thoughts: str = "",
                host: str = DEFAULT_HOST, point_model: str = POINT_MODEL,
-               rollup_model: str = ROLLUP_MODEL) -> Optional[str]:
+               rollup_model: str = ROLLUP_MODEL, prev_saga: str = "") -> Optional[str]:
     """Run the role-agent saga graph; return the saga text, or None on ANY failure (SH1 fail-soft) so the caller
-    falls back to the single-call saga. Pure reads of sim; consumes no RNG."""
+    falls back to the single-call saga. `prev_saga` (the last age's chronicle) threads continuity so ages read as
+    one connected story. Pure reads of sim; consumes no RNG."""
     try:
         from langgraph.graph import StateGraph, START, END
     except Exception:
@@ -246,7 +253,7 @@ def build_saga(sim, prev: Dict[str, Any], cur: Dict[str, Any], events: List[str]
         app = _build_graph(StateGraph, START, END)
         out = app.invoke({"host": host, "pmodel": point_model, "rmodel": rollup_model,
                           "houses": houses, "cur": cur, "events": list(events or []),
-                          "board": board, "thoughts": thoughts})
+                          "board": board, "thoughts": thoughts, "prev_saga": prev_saga or ""})
         saga = (out or {}).get("saga") or None
         return saga.strip() if saga else None
     except Exception:

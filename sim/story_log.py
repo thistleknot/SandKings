@@ -205,6 +205,7 @@ class StoryLog:
         self._prev_ownership = None              # SL4: previous logged world.ownership copy
         from standings import Standings          # SL5: turn-over-turn rank + momentum
         self._standings = Standings()
+        self._last_saga = ""                     # SPEC_SAGA_HARNESS: previous saga -> continuity thread
         print(f"[STORY] logging each turn -> {path}"
               + (f"; saga every {self.summarize_every} via {self.model}"
                  if self.summarize_every else " (JSONL only; --summarize-every to add sagas)"))
@@ -241,7 +242,8 @@ class StoryLog:
             try:
                 import saga_graph
                 events = [e for r in rows for e in (r.get("events") or [])]
-                text = saga_graph.build_saga(sim, rows[0], rows[-1], events, standings=st, host=self.host)
+                text = saga_graph.build_saga(sim, rows[0], rows[-1], events, standings=st, host=self.host,
+                                             prev_saga=self._last_saga)
             except Exception:
                 text = None
         try:
@@ -255,6 +257,7 @@ class StoryLog:
             return
         with open(self.summary_path, "a", encoding="utf-8") as f:
             f.write(f"\n## Steps {lo}–{hi} ({rows[0]['season']} → {rows[-1]['season']})\n\n{text}\n")
+        self._last_saga = text                            # thread continuity into the next saga
         print(f"[STORY] saga for steps {lo}-{hi} -> {self.summary_path}")
 
     def close(self) -> None:

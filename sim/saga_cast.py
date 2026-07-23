@@ -131,6 +131,7 @@ class CasterThread(threading.Thread):
         self.lock = lock                      #   contention, so the sim never stutters unless you're watching)
         self._prev = None
         self._stop = False
+        self._last_saga = ""                  # SPEC_SAGA_HARNESS: previous age's chronicle -> continuity
         from standings import Standings        # SL5: quantitative rank + momentum for the live prompt
         self._standings = Standings()
 
@@ -193,11 +194,12 @@ class CasterThread(threading.Thread):
             try:
                 import saga_graph
                 text = saga_graph.build_saga(self.sim, self._prev, cur, events, standings=st,
-                                             thoughts=thoughts, host=self.host)
+                                             thoughts=thoughts, host=self.host, prev_saga=self._last_saga)
             except Exception:
                 text = None
             if not text:
                 text = narrate(self.host, self.model, self._prev, cur, events, thoughts, movement=st)
             if text:
                 self.out.append((cur.get("step"), cur.get("year"), cur.get("season"), text))
+                self._last_saga = text                            # thread continuity into the next age
             self._prev = cur

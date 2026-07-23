@@ -66,12 +66,31 @@ for h in sg._gather(sim, cur):
     print(f"  {h['house']:10s} drive={will.get('drive','-'):>12}  food={will.get('food_word','-'):>8}  "
           f"mood={(h.get('mood') or {}).get('mood','-')}  at_war={h['at_war']}")
 
-# ---- full graph run ----
-print("\nrunning the full graph (maw -> manager -> herald -> chronicler)...")
+# ---- AGE 1 ----
+from standings import Standings
+track = Standings()
+st1 = track.update(cur["colonies"])
+print("\n=== AGE 1 (graph run) ===")
 t0 = time.time()
-saga = sg.build_saga(sim, cur, cur, events, standings=None, thoughts=thoughts)
-dt = time.time() - t0
-print(f"\nfull graph wall time: {dt:.1f}s")
-print("SAGA:\n" + (saga or "(None — fail-soft; would fall back to the single-call saga)"))
-print("\nfits ~90s interval:" , "YES" if dt <= 90 else "NO -> use staggered accumulation")
-sys.exit(0 if saga else 1)
+saga1 = sg.build_saga(sim, cur, cur, events, standings=st1, thoughts=thoughts)
+dt1 = time.time() - t0
+print(f"(wall {dt1:.1f}s)\n" + (saga1 or "(None — fail-soft)"))
+
+# ---- AGE 2: Dun-Mor FALLS to famine, Sel-Ith surges -> real standings movement + continuity from saga1 ----
+cur2 = {k: v for k, v in cur.items()}
+cur2["step"] = 4600
+cur2["colonies"] = [dict(c) for c in cur["colonies"]]
+cur2["colonies"][1]["alive"] = False                      # Dun-Mor starved out
+cur2["colonies"][2]["units"] = 20; cur2["colonies"][2]["territory"] = 260; cur2["colonies"][2]["food"] = 300  # Sel-Ith surges
+cols[1].maw.food_stored = 0
+st2 = track.update(cur2["colonies"])
+events2 = ["Dun-Mor fell", "Sel-Ith rose to hegemon over the terrarium"]
+print("\n=== AGE 2 (graph run, continued from AGE 1 + standings movement) ===")
+t0 = time.time()
+saga2 = sg.build_saga(sim, cur, cur2, events2, standings=st2, thoughts="Sel-Ith: grow, hold; Vex-Karn: war, hunt",
+                      prev_saga=saga1 or "")
+dt2 = time.time() - t0
+print(f"(wall {dt2:.1f}s)\n" + (saga2 or "(None — fail-soft)"))
+print(f"\nfull graph wall time (age): {dt2:.1f}s  fits ~90s interval:", "YES" if dt2 <= 90 else "NO")
+print("continuity check: does AGE 2 open on Sel-Ith's rise / Dun-Mor's fall and carry the thread? (eyeball ^)")
+sys.exit(0 if (saga1 and saga2) else 1)
