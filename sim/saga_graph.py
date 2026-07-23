@@ -104,7 +104,7 @@ def _gather(sim, cur: Dict[str, Any]) -> List[Dict[str, Any]]:
         if not row.get("alive"):
             continue
         cid = row["id"]; col = colmap.get(cid)
-        h = {"house": row.get("house") or f"House {cid}", "at_war": bool(row.get("at_war")),
+        h = {"id": cid, "house": row.get("house") or f"House {cid}", "at_war": bool(row.get("at_war")),
              "war_target": row.get("war_target"), "techs": row.get("techs", []) or [],
              "territory": row.get("territory", 0), "wealth": row.get("wealth", 0),
              "units": row.get("units", 0), "food": row.get("food", 0)}
@@ -125,6 +125,7 @@ class SagaState(TypedDict, total=False):
     cur: Dict[str, Any]
     events: List[str]
     board: str
+    standings: Dict[int, Dict[str, Any]]
     thoughts: str
     prev_saga: str
     maw_text: str
@@ -183,33 +184,86 @@ def _herald_node(state: SagaState) -> Dict[str, Any]:
     return {"herald_text": "\n".join(lines)}
 
 
+_BANNED = ("sealed", "glass", "tank", "cage", "trapped", "suffocating", "the void", "beyond glass")
+
+
+def _scrub(text: str, max_sentences: int = 6) -> str:
+    """Belt-and-suspenders enforcement the model won't reliably self-apply (SH-quality):
+    (1) drop banned cliche phrases ('beyond glass' etc.), (2) strip bare digit figures + 'percent' (the model
+    invents numbers despite the ban), (3) HARD-CAP the sentence count so a depth prompt can't run away into a
+    word-salad tail — keep the strong front, drop the padding."""
+    if not text:
+        return text
+    import re
+    for w in _BANNED:
+        text = re.sub(r"\s*\b" + re.escape(w) + r"\b", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b\d[\d,]*\b", "some", text)                 # invented figures -> a hedge word
+    text = re.sub(r"\s*\bpercent\b", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s{2,}", " ", text).replace(" ,", ",").replace(" .", ".").strip()
+    sents = re.split(r"(?<=[.!?])\s+", text)                     # keep only the first max_sentences
+    return " ".join(sents[:max_sentences]).strip()
+
+
+def _digest(state: SagaState) -> str:
+    """Structured per-house facts — the DEPTH material. Movement (rising/falling) + war pairing + drive +
+    food state + craft edge + swarm mood, per living house, ranked. Qualitative (no numbers) so the chronicler
+    has concrete specifics to write from without literalizing figures."""
+    st = state.get("standings") or {}
+    cur = state.get("cur", {})
+    houses = sorted(state["houses"], key=lambda h: st.get(h.get("id"), {}).get("rank", 1 << 30))
+    lines = []
+    for h in houses:
+        m = st.get(h.get("id"), {})
+        move = {"rising": "RISING", "falling": "FALLING", "steady": "holding", "new": "newly risen"}.get(
+            m.get("label", "steady"), "holding")
+        will = h.get("will") or {}
+        mood = (h.get("mood") or {}).get("mood")
+        war = (f"at war with {_house_of(cur, h.get('war_target'))}" if h.get("at_war") else "at peace")
+        craft = h["techs"][0] if h.get("techs") else "only spears"
+        bits = [move, war]
+        if will.get("drive"):
+            bits.append(f"bent on {will['drive']}")
+        if will.get("food_word"):
+            bits.append(f"people {will['food_word']}")
+        bits.append(f"armed with {craft}")
+        if mood:
+            bits.append(f"swarm {mood}")
+        lines.append(f"- {h['house']}: " + "; ".join(bits) + ".")
+    return "\n".join(lines)
+
+
 def _chronicler_node(state: SagaState) -> Dict[str, Any]:
     parts = []
-    for label, key in (("THE MAWS' WILL", "maw_text"), ("THE WAR-COUNCILS", "manager_text"),
-                       ("THE SWARM (pheromone haze)", "herald_text")):
+    for label, key in (("the maws' will", "maw_text"), ("the war-captains", "manager_text"),
+                       ("the swarms (pheromone haze)", "herald_text")):
         v = state.get(key)
         if v:
             parts.append(f"{label}:\n{v}")
-    dispatches = "\n".join(parts) or "the houses are quiet this age"
+    voices = "\n".join(parts) or "the houses are quiet this age"
     prev = (state.get("prev_saga") or "").strip()
-    cont = (f"PREVIOUS AGE (continue the story FROM here — do not repeat it, carry it forward):\n{prev}\n\n"
-            if prev else "")
+    cont = (f"THE PREVIOUS AGE (do NOT restate it — write what has CHANGED since, and carry the threads "
+            f"forward):\n{prev}\n\n" if prev else "")
     prompt = (
-        "You are the terse chronicler of an ongoing war between insectoid ant-hive kingdoms (kings, catapults, "
-        "tunnels, granaries). Write the NEXT age of the chronicle from the notes below.\n\n"
-        "HARD RULES:\n"
-        "- 3 to 4 sentences. Each under 20 words. Plain and grim, like a history, not a fantasy novel.\n"
-        "- OPEN with the biggest change since last age — who ROSE or FELL in the standings (the ^/v marks).\n"
-        "- Name only the 2-3 houses that MATTER this age (who rose, fell, warred, or starved). Use house NAMES "
-        "exactly as written; never write 'Colony 1' or a number.\n"
-        "- Ban these words: sealed, glass, tank, cage, trapped, suffocating, shadow, void. No adjective stacking, "
-        "no numbers/percentages, no lists.\n"
-        "- Only use facts in the notes. Do not invent. If it continues the previous age, make the thread clear.\n\n"
+        "You are the chronicler of an ongoing war between insectoid ant-hive kingdoms — kings, catapults, "
+        "tunnels, granaries, priests who read the keeper's signs. Write the NEXT age of the chronicle.\n\n"
+        "WRITE WITH DEPTH (this is the point): give each MAJOR house its due — walk the field. For the houses "
+        "that matter this age (whoever ROSE or FELL, whoever is at war, starving, or ascendant) say CONCRETELY "
+        "what it is doing and why: its war and its foe, its hunger or its hoard, the craft it fights with, the "
+        "ambition driving it, the mood of its swarm. Let cause and consequence show (a famine drives a raid; a "
+        "craft edge decides a siege).\n\n"
+        "STYLE — depth, not word-salad:\n"
+        "- 5 to 7 plain declarative sentences. Vary them. Specific and grounded, like a real history.\n"
+        "- OPEN on the biggest shift: who rose, who fell.\n"
+        "- Use house NAMES exactly as written; NEVER 'Colony 1' or any number/percentage.\n"
+        "- No adjective stacking, no purple metaphors, no lists. Never the words: glass, sealed, tank, cage, "
+        "trapped, suffocating, void.\n"
+        "- Use ONLY the facts below. Do not invent events.\n\n"
         f"{cont}"
+        f"THE HOUSES NOW (rank order):\n{_digest(state)}\n\n"
         f"{state.get('board', '')}"
-        f"WHAT HAPPENED: {'; '.join(state.get('events') or []) or 'an uneasy lull'}.\n"
-        f"THE HOUSES' VOICES:\n{dispatches}\n")
-    return {"saga": _ollama(state["host"], state["rmodel"], prompt, 120, temperature=0.5)}
+        f"WHAT HAPPENED THIS AGE: {'; '.join(state.get('events') or []) or 'an uneasy lull, no blood spilled'}.\n"
+        f"THE HOUSES' OWN VOICES (for colour, quote sparingly):\n{voices}\n")
+    return {"saga": _scrub(_ollama(state["host"], state["rmodel"], prompt, 150, temperature=0.55))}
 
 
 def _build_graph(StateGraph, START, END):
@@ -253,7 +307,8 @@ def build_saga(sim, prev: Dict[str, Any], cur: Dict[str, Any], events: List[str]
         app = _build_graph(StateGraph, START, END)
         out = app.invoke({"host": host, "pmodel": point_model, "rmodel": rollup_model,
                           "houses": houses, "cur": cur, "events": list(events or []),
-                          "board": board, "thoughts": thoughts, "prev_saga": prev_saga or ""})
+                          "board": board, "standings": standings or {}, "thoughts": thoughts,
+                          "prev_saga": prev_saga or ""})
         saga = (out or {}).get("saga") or None
         return saga.strip() if saga else None
     except Exception:
