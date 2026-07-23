@@ -47,7 +47,8 @@ cur = {"step": 4200, "year": 50, "season": "Growth",
             "techs": ["masonry"], "territory": 60, "wealth": 20, "units": 9, "food": 12},
            {"id": 2, "house": "Sel-Ith", "alive": True, "at_war": False, "war_target": None,
             "techs": [], "territory": 120, "wealth": 40, "units": 11, "food": 140}]}
-events = ["Vex-Karn declared war on Dun-Mor", "the season turned to Growth", "the sky brought hail"]
+events = ["Colony 0 declares war on Colony 1", "Colony 1 raids to survive",   # raw sim strings -> must become names
+          "the season turned to Growth", "the sky brought hail"]
 thoughts = "Vex-Karn: war, hunger, tunnel; Dun-Mor: forage, flee; Sel-Ith: dig, grow"
 
 print("MOUSE — saga graph (real build_saga on a synthetic grounded sim)\n")

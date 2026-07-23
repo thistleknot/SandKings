@@ -187,17 +187,26 @@ def _herald_node(state: SagaState) -> Dict[str, Any]:
 _BANNED = ("sealed", "glass", "tank", "cage", "trapped", "suffocating", "the void", "beyond glass")
 
 
+def _name_colonies(text: str, cur: Dict[str, Any]) -> str:
+    """Replace raw 'Colony N' (the sim's event strings use colony IDs) with the house NAME from the snapshot.
+    Uses the clean snapshot names — NOT sim._substitute_houses, which re-doubles the generation numeral."""
+    if not text:
+        return text
+    import re
+    idmap = {int(c["id"]): (c.get("house") or f"House {c['id']}") for c in cur.get("colonies", [])}
+    return re.sub(r"[Cc]olony (\d+)", lambda m: idmap.get(int(m.group(1)), m.group(0)), text)
+
+
 def _scrub(text: str, max_sentences: int = 6) -> str:
     """Belt-and-suspenders enforcement the model won't reliably self-apply (SH-quality):
-    (1) drop banned cliche phrases ('beyond glass' etc.), (2) strip bare digit figures + 'percent' (the model
-    invents numbers despite the ban), (3) HARD-CAP the sentence count so a depth prompt can't run away into a
-    word-salad tail — keep the strong front, drop the padding."""
+    (1) drop banned cliche phrases ('beyond glass' etc.), (2) drop 'percent', (3) HARD-CAP the sentence count
+    so a depth prompt can't run away into a word-salad tail — keep the strong front, drop the padding.
+    (Colony-N -> house name is handled by _name_colonies on the events + the final text, NOT here.)"""
     if not text:
         return text
     import re
     for w in _BANNED:
         text = re.sub(r"\s*\b" + re.escape(w) + r"\b", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\b\d[\d,]*\b", "some", text)                 # invented figures -> a hedge word
     text = re.sub(r"\s*\bpercent\b", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s{2,}", " ", text).replace(" ,", ",").replace(" .", ".").strip()
     sents = re.split(r"(?<=[.!?])\s+", text)                     # keep only the first max_sentences
@@ -263,7 +272,8 @@ def _chronicler_node(state: SagaState) -> Dict[str, Any]:
         f"{state.get('board', '')}"
         f"WHAT HAPPENED THIS AGE: {'; '.join(state.get('events') or []) or 'an uneasy lull, no blood spilled'}.\n"
         f"THE HOUSES' OWN VOICES (for colour, quote sparingly):\n{voices}\n")
-    return {"saga": _scrub(_ollama(state["host"], state["rmodel"], prompt, 150, temperature=0.55))}
+    raw = _ollama(state["host"], state["rmodel"], prompt, 150, temperature=0.55)
+    return {"saga": _scrub(_name_colonies(raw, state.get("cur", {})))}   # name any 'Colony N' the model still writes
 
 
 def _build_graph(StateGraph, START, END):
@@ -305,8 +315,9 @@ def build_saga(sim, prev: Dict[str, Any], cur: Dict[str, Any], events: List[str]
             except Exception:
                 board = ""
         app = _build_graph(StateGraph, START, END)
+        clean_events = [_name_colonies(str(e), cur) for e in (events or [])]   # 'Colony N' -> house name upfront
         out = app.invoke({"host": host, "pmodel": point_model, "rmodel": rollup_model,
-                          "houses": houses, "cur": cur, "events": list(events or []),
+                          "houses": houses, "cur": cur, "events": clean_events,
                           "board": board, "standings": standings or {}, "thoughts": thoughts,
                           "prev_saga": prev_saga or ""})
         saga = (out or {}).get("saga") or None
