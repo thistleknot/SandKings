@@ -62,8 +62,9 @@ for tag, model in (("point ", sg.POINT_MODEL), ("rollup", sg.ROLLUP_MODEL)):
 # ---- grounding sanity (pure, no LLM) ----
 print("\ngrounded per-house context (pure reads):")
 for h in sg._gather(sim, cur):
-    print(f"  {h['house']:10s} will={h.get('will',{}) and h['will']['drive']:>12}  "
-          f"need={h.get('will',{}) and h['will']['need']}  mood={h.get('mood')}  at_war={h['at_war']}")
+    will = h.get("will") or {}
+    print(f"  {h['house']:10s} drive={will.get('drive','-'):>12}  food={will.get('food_word','-'):>8}  "
+          f"mood={(h.get('mood') or {}).get('mood','-')}  at_war={h['at_war']}")
 
 # ---- full graph run ----
 print("\nrunning the full graph (maw -> manager -> herald -> chronicler)...")

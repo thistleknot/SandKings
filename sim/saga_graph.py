@@ -30,10 +30,11 @@ _DIR_NAMES = ("aggression", "mobility", "verticality", "forage")   # maw_directi
 _PHER = ("forage", "danger", "territory", "rally")                 # PheromoneType FOOD_TRAIL/DANGER/TERRITORY/RALLY
 
 
-def _ollama(host: str, model: str, prompt: str, timeout: float = 60.0) -> str:
-    """One fail-soft Ollama /api/generate call (non-thinking). Returns text, or '' on any error."""
+def _ollama(host: str, model: str, prompt: str, timeout: float = 60.0, temperature: float = 0.5) -> str:
+    """One fail-soft Ollama /api/generate call (non-thinking). Returns text, or '' on any error.
+    Low default temperature (0.5) keeps the prose plain — high temp is where the purple slop comes from."""
     body = json.dumps({"model": model, "prompt": prompt, "stream": False, "think": False,
-                       "options": {"temperature": 0.8}}).encode()
+                       "options": {"temperature": temperature}}).encode()
     base = host if str(host).startswith("http") else f"http://{host}"   # accept bare host OR full URL
     req = urllib.request.Request(f"{base.rstrip('/')}/api/generate", body, {"Content-Type": "application/json"})
     try:
@@ -63,8 +64,9 @@ def _maw_will(col, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
     top = max(range(len(vec)), key=lambda i: vec[i])
     food = float(row.get("food", 0.0)); units = max(1, int(row.get("units", 1)))
-    return {"drive": _DIR_NAMES[top], "vec": {n: round(v, 2) for n, v in zip(_DIR_NAMES, vec)},
-            "food": round(food, 0), "need": round(food / (food + units), 2)}
+    sec = food / (food + units)                                   # threshold-free food security [0,1]
+    word = "starving" if sec < 0.34 else ("lean" if sec < 0.6 else "fed")   # narration-only band (not a sim knob)
+    return {"drive": _DIR_NAMES[top], "food_word": word}
 
 
 def _herald_mood(sim, cid: int) -> Optional[Dict[str, Any]]:
@@ -80,7 +82,9 @@ def _herald_mood(sim, cid: int) -> Optional[Dict[str, Any]]:
         if tot <= 0:
             return None
         ch = int(np.argmax(sums))
-        return {"mood": _PHER[ch] if ch < len(_PHER) else f"ch{ch}", "share": round(float(sums[ch]) / tot, 2)}
+        share = float(sums[ch]) / tot
+        return {"mood": _PHER[ch] if ch < len(_PHER) else f"ch{ch}",
+                "strong": share > 0.6}                            # qualitative, not a number to literalize
     except Exception:
         return None
 
@@ -128,17 +132,20 @@ class SagaState(TypedDict, total=False):
     saga: str
 
 
+_STYLE = ("Plain and hard, like a war dispatch — NOT fantasy prose. One sentence, under 16 words. "
+          "No adjective stacking. Never mention glass, cages, being sealed/trapped, or 'the tank'. "
+          "No numbers. No preamble.")
+
+
 def _maw_node(state: SagaState) -> Dict[str, Any]:
     lines = []
     for h in state["houses"]:
         w = h.get("will")
         if not w:
             continue
-        p = (f"You are the MAW — the stationary queen of house {h['house']} in a sealed medieval insectoid "
-             f"terrarium. In ONE grim first-person sentence, voice your WILL this age. Your instinct leans "
-             f"'{w['drive']}' (drives {w['vec']}); granary {w['food']}, food-security {w['need']} (0=famine, "
-             f"1=plenty). No preamble, no lists.")
-        t = _ollama(state["host"], state["pmodel"], p, 45)
+        p = (f"You are the queen (maw) of house {h['house']}. Her people are {w['food_word']} and her instinct is "
+             f"to {w['drive']}. State her intent this age in her own voice. {_STYLE}")
+        t = _ollama(state["host"], state["pmodel"], p, 45, temperature=0.5)
         if t:
             lines.append(f"{h['house']}: {t}")
     return {"maw_text": "\n".join(lines)}
@@ -150,26 +157,26 @@ def _manager_node(state: SagaState) -> Dict[str, Any]:
         if not h.get("at_war"):                        # only a house at war convenes a council
             continue
         tgt = _house_of(state["cur"], h.get("war_target"))
-        techs = ", ".join(h["techs"][:4]) or "no craft"
-        p = (f"You are the war-MANAGER (king's council) of house {h['house']}. ONE terse council line: the "
-             f"strategy against {tgt}. You hold {h['territory']} territory cells, wealth {h['wealth']}, and "
-             f"know {techs}. Ground it in tunnels/sand/catapults. No preamble.")
-        t = _ollama(state["host"], state["pmodel"], p, 45)
+        craft = (h["techs"][0] if h["techs"] else "spears")
+        p = (f"You are the war-captain of house {h['house']}, marching on house {tgt}. Their edge is {craft}. "
+             f"Give one battle order. {_STYLE}")
+        t = _ollama(state["host"], state["pmodel"], p, 45, temperature=0.5)
         if t:
             lines.append(f"{h['house']} vs {tgt}: {t}")
     return {"manager_text": "\n".join(lines)}
 
 
 def _herald_node(state: SagaState) -> Dict[str, Any]:
+    _MOOD = {"forage": "hungry and scattered, hunting food", "danger": "alarmed, scenting a threat",
+             "territory": "spreading, claiming ground", "rally": "massing for war"}
     lines = []
     for h in state["houses"]:
         m = h.get("mood")
         if not m:
             continue
-        p = (f"You are the HERALD reading the pheromone haze over house {h['house']}. The swarm's dominant scent "
-             f"is '{m['mood']}' ({int(m['share'] * 100)}% of the trail). ONE terse line on the collective mood of "
-             f"the swarm. No preamble.")
-        t = _ollama(state["host"], state["pmodel"], p, 45)
+        desc = _MOOD.get(m["mood"], m["mood"])
+        p = (f"The swarm of house {h['house']} is {desc}. Report the mood of the workers in one line. {_STYLE}")
+        t = _ollama(state["host"], state["pmodel"], p, 45, temperature=0.5)
         if t:
             lines.append(f"{h['house']} swarm: {t}")
     return {"herald_text": "\n".join(lines)}
@@ -182,20 +189,21 @@ def _chronicler_node(state: SagaState) -> Dict[str, Any]:
         v = state.get(key)
         if v:
             parts.append(f"{label}:\n{v}")
-    dispatches = "\n\n".join(parts) or "the roles are silent this age"
+    dispatches = "\n".join(parts) or "the houses are quiet this age"
     prompt = (
-        "You chronicle the AGES of a MEDIEVAL terrarium of sentient insectoid colonies — ant-hives with kings, "
-        "priests, catapults, tunnels, granaries, water and weather and tech. They live out war and survival "
-        "sealed in a tank (do not dwell on the glass). NO sci-fi, no sport words. Do NOT invent events beyond "
-        "the data below.\n\n"
-        "The terrarium's own voices have spoken this age — the maws' will, the war-councils, the swarm's mood "
-        "read from the pheromone haze. WEAVE their dispatches, the happenings, and the standings into 3-5 grim, "
-        "vivid sentences. Name the houses; ground it in the tank (sand, tunnels, the maw). No lists.\n\n"
+        "You are the terse chronicler of a war between insectoid ant-hive kingdoms (kings, catapults, tunnels, "
+        "granaries). Write the chronicle of this age from the notes below.\n\n"
+        "HARD RULES:\n"
+        "- EXACTLY 3 sentences. Each under 20 words. Plain and grim, like a history, not a fantasy novel.\n"
+        "- Name only the 2-3 houses that MATTER this age (who warred, fell, rose, or starved). Use house NAMES "
+        "exactly as written; never write 'Colony 1' or a number.\n"
+        "- Ban these words: sealed, glass, tank, cage, trapped, suffocating, shadow, void. No adjective stacking, "
+        "no numbers/percentages, no lists.\n"
+        "- Only use facts in the notes. Do not invent.\n\n"
         f"{state.get('board', '')}"
-        f"THE VOICES:\n{dispatches}\n\n"
-        f"HAPPENINGS THIS AGE: {'; '.join(state.get('events') or []) or 'an uneasy lull, no blood spilled'}.\n"
-        f"BROODING THOUGHTS: {state.get('thoughts') or 'inscrutable'}.\n")
-    return {"saga": _ollama(state["host"], state["rmodel"], prompt, 120)}
+        f"WHAT HAPPENED: {'; '.join(state.get('events') or []) or 'an uneasy lull'}.\n"
+        f"THE HOUSES' VOICES:\n{dispatches}\n")
+    return {"saga": _ollama(state["host"], state["rmodel"], prompt, 120, temperature=0.5)}
 
 
 def _build_graph(StateGraph, START, END):
