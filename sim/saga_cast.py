@@ -188,7 +188,16 @@ class CasterThread(threading.Thread):
                 continue
             events = delta(self._prev, cur) + list(cur.get("events", []))    # structural moves ++ the window's drama
             st = self._standings.update(cur.get("colonies", []))             # SL5: rising/falling this age
-            text = narrate(self.host, self.model, self._prev, cur, events, thoughts, movement=st)
+            # SPEC_SAGA_HARNESS: try the grounded role-agent graph (advanced-tier); fail-soft -> single call.
+            text = None
+            try:
+                import saga_graph
+                text = saga_graph.build_saga(self.sim, self._prev, cur, events, standings=st,
+                                             thoughts=thoughts, host=self.host)
+            except Exception:
+                text = None
+            if not text:
+                text = narrate(self.host, self.model, self._prev, cur, events, thoughts, movement=st)
             if text:
                 self.out.append((cur.get("step"), cur.get("year"), cur.get("season"), text))
             self._prev = cur

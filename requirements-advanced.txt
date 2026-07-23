@@ -25,3 +25,8 @@ uvicorn==0.44.0
 openai==2.9.0
 backoff==2.2.1
 python-dotenv==1.2.1
+
+# Saga harness (SPEC_SAGA_HARNESS): role-agent sagas via a light LangGraph. langgraph -> langchain-core ->
+# pydantic-core (Rust) — that is why it is here, not core. The game fail-softs to the single-call saga
+# (saga_cast.narrate / story_log._summarize) when langgraph is absent; nodes hit Ollama over stdlib urllib.
+langgraph==1.1.3

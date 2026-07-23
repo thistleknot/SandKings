@@ -213,6 +213,7 @@ class StoryLog:
         """Called at the end of sim.step(). Writes a JSONL line on the cadence; batches summaries."""
         if sim.step_count % self.every:
             return
+        self._last_sim = sim                              # SPEC_SAGA_HARNESS: handle for grounded role-agents
         row = snapshot(sim, since_step=self._last_step)   # events since the previous logged line
         if self._prev_voxels is None:
             row["hotspots"] = []                          # SL4: first line has no baseline
@@ -233,8 +234,19 @@ class StoryLog:
         """Fail-soft: an unreachable/absent Ollama prints a skip notice; it never raises into the game."""
         lo, hi = rows[0]["step"], rows[-1]["step"]
         st = self._standings.update(rows[-1].get("colonies", []))   # SL5: movement since the prior saga
+        # SPEC_SAGA_HARNESS: try the grounded role-agent graph (advanced-tier); fail-soft -> the single call.
+        text = None
+        sim = getattr(self, "_last_sim", None)
+        if sim is not None:
+            try:
+                import saga_graph
+                events = [e for r in rows for e in (r.get("events") or [])]
+                text = saga_graph.build_saga(sim, rows[0], rows[-1], events, standings=st, host=self.host)
+            except Exception:
+                text = None
         try:
-            text = _ollama(self.host, self.model, _build_prompt(rows, st))
+            if not text:
+                text = _ollama(self.host, self.model, _build_prompt(rows, st))
         except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
             print(f"[STORY] steps {lo}-{hi}: Ollama unavailable ({type(exc).__name__}) — saga skipped, log intact")
             return
