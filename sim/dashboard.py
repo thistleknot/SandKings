@@ -1258,6 +1258,11 @@ const TERRAIN_EMOJI={4:'🍞',5:'💀',6:'🧱',8:'🌱',9:'🌾',10:'🟧',11:'
 const ATLAS_TILE={1:[8,0],2:[7,0],4:[54,15],5:[49,9],6:[24,12],7:[6,0],8:[3,9],9:[3,6],
   10:[45,10],11:[42,11],12:[53,18],13:[49,16],14:[16,10],15:[13,12],16:[51,14],
   17:[20,12],18:[0,0],19:[22,9],20:[23,10],21:[53,12]};
+// Per-cell VARIANTS for otherwise-flat ground: a big expanse of ONE tile reads as a grey slab (STONE's
+// [7,0] is a near-featureless grey-blue). A type listed here picks one of a few DETAILED sibling stone
+// tiles by a stable (x,y) hash, so the surface reads as varied rocky terrain instead of a flat colour.
+const ATLAS_VARIANTS={2:[[7,0],[7,1],[6,3]]};   // STONE: grey-blue flat + pebbly sibling + lighter worn cobble
+function tileHash(x,y){let h=((x*73856093)^(y*19349663))>>>0;h^=h>>>13;return (h>>>0);}
 const ATLAS_T=16, ATLAS_S=17;
 let atlas=new Image(), atlasReady=false;
 atlas.onload=function(){atlasReady=true;drawGrid();
@@ -1431,20 +1436,21 @@ function isoTile(){
   if(ISO._tile)return ISO._tile;
   const g=new THREE.PlaneGeometry(1,1);g.rotateX(-Math.PI/2);ISO._tile=g;return g;
 }
-function isoTileMat(type){
+function isoTileMat(type, tile){
   // per voxel-type material whose texture is the tile SLICED out of the already-loaded 2D `atlas` image
   // (the exact reliable path the 2D map + emoji use — no TextureLoader/shared-UV timing bug). Falls back
   // to a flat palette colour (uncached) until the atlas image is ready, then upgrades.
-  const a=ATLAS_TILE[type];
+  const a=tile||ATLAS_TILE[type];                                 // explicit variant tile, else the type's base
   if(a&&typeof atlasReady!=='undefined'&&atlasReady){
-    if(ISO.mats[type])return ISO.mats[type];
+    const key=type+':'+a[0]+','+a[1];                             // cache per (type,tile) so variants coexist
+    if(ISO.mats[key])return ISO.mats[key];
     const c=document.createElement('canvas');c.width=c.height=16;
     const x=c.getContext('2d');x.imageSmoothingEnabled=false;
     x.drawImage(atlas,a[0]*17,a[1]*17,16,16,0,0,16,16);            // cut this tile from the CC0 sheet
     const tex=new THREE.CanvasTexture(c);tex.magFilter=THREE.NearestFilter;tex.minFilter=THREE.NearestFilter;
     const m=new THREE.MeshBasicMaterial({map:tex,transparent:true,opacity:ISO.tileOpacity,
       depthWrite:false,side:THREE.DoubleSide});
-    ISO.mats[type]=m;return m;
+    ISO.mats[key]=m;return m;
   }
   const p=(ISO._pal&&ISO._pal[type])||[120,120,120];              // atlas not ready (or no tile): flat colour
   return new THREE.MeshBasicMaterial({color:new THREE.Color(p[0]/255,p[1]/255,p[2]/255),
@@ -1492,10 +1498,16 @@ function isoBuild(D){
   ISO.solidGroup=new THREE.Group();ISO.scene.add(ISO.solidGroup);
   const geom=isoTile();
   const dum=_dummy3,col=_col3,buckets={};
-  for(let i=0;i<n;i++){const ty=t[i];(buckets[ty]||(buckets[ty]=[])).push(i);}
-  for(const ty in buckets){
-    const idx=buckets[ty];
-    const mesh=new THREE.InstancedMesh(geom,isoTileMat(+ty),idx.length);
+  // bucket by (type, per-cell variant): a variant type splits into sub-buckets so its expanse is textured
+  for(let i=0;i<n;i++){
+    const ty=t[i],vs=ATLAS_VARIANTS[ty];
+    let key=ty,tile=null;
+    if(vs){const vi=tileHash(xs[i],ys[i])%vs.length;tile=vs[vi];key=ty+'#'+vi;}   // stable per-cell pick
+    (buckets[key]||(buckets[key]={ty:ty,tile:tile,ids:[]})).ids.push(i);
+  }
+  for(const key in buckets){
+    const bk=buckets[key],idx=bk.ids;
+    const mesh=new THREE.InstancedMesh(geom,isoTileMat(bk.ty,bk.tile),idx.length);
     const vmap=new Array(idx.length);
     for(let k=0;k<idx.length;k++){const i=idx[k];
       dum.position.set(xs[i]-cx+0.5,zs[i]+0.5,ys[i]-cy+0.5);dum.updateMatrix();mesh.setMatrixAt(k,dum.matrix);
