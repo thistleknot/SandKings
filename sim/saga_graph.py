@@ -140,48 +140,40 @@ _STYLE = ("Plain and hard, like a war dispatch — NOT fantasy prose. One senten
 
 
 def _maw_node(state: SagaState) -> Dict[str, Any]:
-    lines = []
-    for h in state["houses"]:
-        w = h.get("will")
-        if not w:
-            continue
-        p = (f"You are the queen (maw) of house {h['house']}. Her people are {w['food_word']} and her instinct is "
-             f"to {w['drive']}. State her intent this age in her own voice. {_STYLE}")
-        t = _ollama(state["host"], state["pmodel"], p, 45, temperature=0.5)
-        if t:
-            lines.append(f"{h['house']}: {t}")
-    return {"maw_text": "\n".join(lines)}
+    # ONE batched call for all houses (fewer Ollama round-trips -> faster, esp. cold-start)
+    hs = [h for h in state["houses"] if h.get("will")]
+    if not hs:
+        return {"maw_text": ""}
+    roster = "\n".join(f"- {h['house']}: people {h['will']['food_word']}, instinct to {h['will']['drive']}"
+                       for h in hs)
+    p = ("Each of these ant-queens (maws) voices her intent this age — ONE line each, in her own voice, "
+         f"driven by her people's state and her instinct.\n{_STYLE}\n\nQUEENS:\n{roster}\n\n"
+         "Answer as 'HouseName: <one line>', one per line.")
+    return {"maw_text": _ollama(state["host"], state["pmodel"], p, 60, temperature=0.5)}
 
 
 def _manager_node(state: SagaState) -> Dict[str, Any]:
-    lines = []
-    for h in state["houses"]:
-        if not h.get("at_war"):                        # only a house at war convenes a council
-            continue
-        tgt = _house_of(state["cur"], h.get("war_target"))
-        craft = (h["techs"][0] if h["techs"] else "spears")
-        p = (f"You are the war-captain of house {h['house']}, marching on house {tgt}. Their edge is {craft}. "
-             f"Give one battle order. {_STYLE}")
-        t = _ollama(state["host"], state["pmodel"], p, 45, temperature=0.5)
-        if t:
-            lines.append(f"{h['house']} vs {tgt}: {t}")
-    return {"manager_text": "\n".join(lines)}
+    wars = [(h["house"], _house_of(state["cur"], h.get("war_target")),
+             (h["techs"][0] if h.get("techs") else "spears")) for h in state["houses"] if h.get("at_war")]
+    if not wars:
+        return {"manager_text": ""}
+    roster = "\n".join(f"- {name} marches on {tgt} (their edge: {craft})" for name, tgt, craft in wars)
+    p = ("Each war-captain gives ONE battle order against their foe.\n"
+         f"{_STYLE}\n\nCAMPAIGNS:\n{roster}\n\nAnswer as 'HouseName: <one order>', one per line.")
+    return {"manager_text": _ollama(state["host"], state["pmodel"], p, 60, temperature=0.5)}
 
 
 def _herald_node(state: SagaState) -> Dict[str, Any]:
     _MOOD = {"forage": "hungry and scattered, hunting food", "danger": "alarmed, scenting a threat",
              "territory": "spreading, claiming ground", "rally": "massing for war"}
-    lines = []
-    for h in state["houses"]:
-        m = h.get("mood")
-        if not m:
-            continue
-        desc = _MOOD.get(m["mood"], m["mood"])
-        p = (f"The swarm of house {h['house']} is {desc}. Report the mood of the workers in one line. {_STYLE}")
-        t = _ollama(state["host"], state["pmodel"], p, 45, temperature=0.5)
-        if t:
-            lines.append(f"{h['house']} swarm: {t}")
-    return {"herald_text": "\n".join(lines)}
+    hs = [(h["house"], _MOOD.get((h.get("mood") or {}).get("mood"), (h.get("mood") or {}).get("mood")))
+          for h in state["houses"] if h.get("mood")]
+    if not hs:
+        return {"herald_text": ""}
+    roster = "\n".join(f"- {name}: swarm is {desc}" for name, desc in hs)
+    p = ("Each herald reports the mood of their swarm — ONE line each.\n"
+         f"{_STYLE}\n\nSWARMS:\n{roster}\n\nAnswer as 'HouseName: <one line>', one per line.")
+    return {"herald_text": _ollama(state["host"], state["pmodel"], p, 60, temperature=0.5)}
 
 
 _BANNED = ("sealed", "glass", "tank", "cage", "trapped", "suffocating", "the void", "beyond glass")

@@ -187,19 +187,26 @@ class CasterThread(threading.Thread):
             if self._prev is None:
                 self._prev = cur
                 continue
-            events = delta(self._prev, cur) + list(cur.get("events", []))    # structural moves ++ the window's drama
-            st = self._standings.update(cur.get("colonies", []))             # SL5: rising/falling this age
-            # SPEC_SAGA_HARNESS: try the grounded role-agent graph (advanced-tier); fail-soft -> single call.
-            text = None
+            # HARDEN: the ENTIRE narration body is guarded so ONE bad iteration (a delta/standings/graph/narrate
+            # error) can never kill this daemon — a dead thread means permanent "no commentary yet". A failure
+            # prints one breadcrumb and the loop keeps going next interval.
             try:
-                import saga_graph
-                text = saga_graph.build_saga(self.sim, self._prev, cur, events, standings=st,
-                                             thoughts=thoughts, host=self.host, prev_saga=self._last_saga)
-            except Exception:
+                events = delta(self._prev, cur) + list(cur.get("events", []))  # structural moves ++ the drama
+                st = self._standings.update(cur.get("colonies", []))           # SL5: rising/falling this age
+                # SPEC_SAGA_HARNESS: try the grounded role-agent graph (advanced); fail-soft -> single call.
                 text = None
-            if not text:
-                text = narrate(self.host, self.model, self._prev, cur, events, thoughts, movement=st)
-            if text:
-                self.out.append((cur.get("step"), cur.get("year"), cur.get("season"), text))
-                self._last_saga = text                            # thread continuity into the next age
+                try:
+                    import saga_graph
+                    text = saga_graph.build_saga(self.sim, self._prev, cur, events, standings=st,
+                                                 thoughts=thoughts, host=self.host, prev_saga=self._last_saga)
+                except Exception as e:
+                    print(f"[caster] graph saga failed ({type(e).__name__}: {e}); falling back to single call")
+                    text = None
+                if not text:
+                    text = narrate(self.host, self.model, self._prev, cur, events, thoughts, movement=st)
+                if text:
+                    self.out.append((cur.get("step"), cur.get("year"), cur.get("season"), text))
+                    self._last_saga = text                        # thread continuity into the next age
+            except Exception as e:
+                print(f"[caster] narration iteration failed ({type(e).__name__}: {e}); continuing")
             self._prev = cur
