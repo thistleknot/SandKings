@@ -3,12 +3,12 @@
 ## Gifts buy what war cannot
 LESSON: trade
 
-A worker carrying tribute to a rival's maw does more than a soldier
-carrying a spear. Gold and food given freely raise trust, open safe
-passage, and turn an enemy into a partner. Trade is cheaper than war and
-its returns compound. The open-handed colony gathers allies; the
-tight-fisted one gathers grudges. Send envoys in the lean season and the
-whole basin remembers your generosity.
+A lone envoy carrying a gift — tribute to a rival's maw — does more than
+a soldier carrying a spear. Gold and food given freely raise trust, open
+safe passage, and turn an enemy into a partner. Trade is cheaper than war
+and its returns compound. The open-handed colony gathers allies; the
+tight-fisted one gathers grudges. Send an envoy with a gift in the lean
+season and the whole basin remembers your generosity.
 
 ## Grow, and the colony grows with you
 LESSON: trade
