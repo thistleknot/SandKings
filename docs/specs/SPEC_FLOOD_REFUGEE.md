@@ -25,7 +25,8 @@ Governing intent (user, verbatim):
 The oasis is a **double-edged initial condition**: a water budget that either feeds a channeled civilization or
 drowns a careless one. Much of this ALREADY emerges from shipped systems (catalogued below); this spec closes
 the three gaps the intent names — heat-immune irrigation, the flood-refugee state, and overthrow of the
-devastated. Baseline-ON, opt-out `--no-flood-refugee`, in `_GATE_NAMES`, byte-identical off.
+devastated. Baseline-ON at the entrypoint (`sandkings.py:10836`); opt-out is via the module default
+(`FLOOD_REFUGEE_ENABLED = False`), no CLI flag — in `_GATE_NAMES`, byte-identical off.
 
 ---
 
@@ -89,12 +90,18 @@ is underwater) — the colony enters a **REFUGEE** state for `REFUGEE_DURATION` 
   (bias `_find_food_target` / movement to the surface z; no digging-down this window).
 - **Weakened:** the disruption is a real cost — no new war footing is entered while refugee (it is reeling,
   not raiding), and its confidence/agitation reflect the ruin (a dread spike via the disposition system).
-Recovery: once `refugee_until` passes AND the maw cell is dry, the colony returns to `POP_ACTIVE` and normal
-subterranean life resumes.
+Recovery: once `refugee_until` passes, `is_refugee(colony)` returns False and normal subterranean life resumes
+(surface-forage bias and the war-footing suppression both key off `is_refugee`, so recovery is automatic — no
+explicit "return to ACTIVE" transition exists or is needed).
 
-**Structural.** Reuse the `pop_state` lifecycle (add `POP_REFUGEE`) OR a lighter `refugee_until: int` stamp
-(preferred — no interaction with the DORMANT/SUCCESSION slot machinery). Set in `_weather_tick`/flood handling
-when `maw ∈ flood_cells`. New reads are getattr-guarded (old pickles resume clear).
+**Structural (decided; shipped).** A `refugee_until: int` step stamp — **not** a `pop_state` value. `pop_state`
+is never read or written anywhere on the FR2 path; `is_refugee(colony)` (`sandkings.py:3307-3311`) is simply
+`FLOOD_REFUGEE_ENABLED and getattr(colony, 'refugee_until', 0) > self.step_count`. This avoids the
+DORMANT/SUCCESSION slot machinery entirely (SPEC_POPULATION owns `pop_state`; FR2 is orthogonal to it — a
+colony can be a flood refugee while `pop_state == POP_ACTIVE` throughout). Set in the flood branch of
+`_weather_tick` when `maw ∈ flood_cells` (re-stamped every step the maw stays flooded, `sandkings.py:6081-6090`
+— so a maw that stays underwater keeps pushing `refugee_until` forward; there is no separate "dry the maw"
+check at recovery, only the stamp expiring). New reads are getattr-guarded (old pickles resume clear).
 
 **Behavioral (pseudocode).**
 ```
@@ -112,8 +119,9 @@ never enters war footing and never descends; state auto-clears. Identity: gate o
 `is_refugee` always False → byte-identical.
 
 **Acceptance FR2.** Force a flood over a colony's maw: it becomes a refugee (`refugee_until > step`), its
-foragers target only surface cells, and it enters no war footing that window; after `REFUGEE_DURATION` + dry
-maw it returns to `POP_ACTIVE`. Gate off → no refugee state (battery byte-identical).
+foragers target only surface cells, and it enters no war footing that window; once `step_count >=
+refugee_until`, `sim.is_refugee(colony)` returns False and `colony.pop_state` is unchanged throughout the whole
+window (FR2 never reads or writes `pop_state`). Gate off → no refugee state (battery byte-identical).
 
 ---
 
@@ -128,12 +136,14 @@ devastated" is unmodeled.
 devastated maw is more easily challenged — a hook for SPEC_DYNASTIES succession / SPEC_MADNESS, not required in
 FR3's first cut).
 
-**Behavioral (pseudocode, in `_select_war_target`, gated).**
+**Behavioral (pseudocode, in `_select_war_target`, gated; shipped as an additive term in the score sum, not a
+multiplier).**
 ```
-score(candidate) *= REFUGEE_TARGET_MULT if is_refugee(candidate) else 1.0
+prey = (REFUGEE_TARGET_MULT - 1.0) if is_refugee(candidate) else 0.0
+score(candidate) = 0.45*hatred + feud + prey + 0.35*food_share - 0.20*power_share
 ```
-**Contract.** Guarantee: target ranking is unchanged when no colony is a refugee. Identity: gate off (or no
-refugees) → selection identical → byte-identical.
+**Contract.** Guarantee: target ranking is unchanged when no colony is a refugee (`prey == 0.0`). Identity: gate
+off (or no refugees) → selection identical → byte-identical.
 
 **Acceptance FR3.** With one colony a refugee and an aggressor at war footing, the aggressor selects the
 refugee over an equally-weak non-refugee. Gate off → selection identical.
@@ -186,12 +196,17 @@ and a wood-less unit crosses on foot (the 7032 raft gate is bypassed); after tha
 closes, and a unit left mid-lake is set adrift or takes flood damage. Gate off → water never freezes, the moat
 still blocks (battery byte-identical).
 
-## Constants (sandkings.py, provisional)
+## Constants (sandkings.py, shipped)
 
 ```
-FLOOD_REFUGEE_ENABLED = False   # gate (module default False -> byte-identical; entrypoint --no-flood-refugee)
-REFUGEE_DURATION   = 120        # steps a drowned-out colony stays a refugee after the water recedes
-REFUGEE_TARGET_MULT = 1.6       # FR3: how much rivals prefer a devastated colony as a war target
+FLOOD_REFUGEE_ENABLED = False        # gate (module default False -> byte-identical; entrypoint flips on, no CLI flag)
+REFUGEE_DURATION = RESPAWN_DELAY // 2   # steps a drowned-out colony stays a refugee after the water recedes
+                                         # (DERIVED: half the fallen-slot recovery window — displaced, not destroyed)
+REFUGEE_TARGET_MULT = 2.0            # FR3: additive weakness bonus of (MULT - 1.0) inside _select_war_target's
+                                      # score sum — NOT a multiplier on the whole score (DERIVED from the binary
+                                      # can-retaliate state: a refugee enters no war footing, the defenseless
+                                      # 1-of-2 case -> twice-preferred, same class-count logic as the antenna's
+                                      # friend/foe 2)
 # FR1 reuses ARENA_WILT_P / in_oasis / _water_adjacent; no new constant.
 # FR4 ice: reuses cold_until / the Chill season; the `frozen` overlay needs no magnitude constant.
 ```

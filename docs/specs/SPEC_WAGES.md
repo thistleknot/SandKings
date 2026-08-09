@@ -418,11 +418,16 @@ def _settle(self, contract):
         contract['nonviable'] = contract['nonviable'] + 1   # WG10 close counter
 ```
 
-- **Grains are transferred, never minted:** the ONLY grain mint in the sim is
-  `_score_forecasts` (`:2999`); WG8 moves existing grains buyer→seller and mirrors
-  the per-house ledger (`_house_grains`, `:2993`) so surfacing stays consistent. Sum
-  of `currency` across colonies + all `escrow` is invariant across a settlement
-  (WGA-7).
+- **Conservation invariant (WGA-7; word-for-word identical in SPEC_CURRENCY):** every
+  grain entering the world routes through a mint that credits `colony.currency`,
+  `sim.grains_minted`, and `sim.house_grains[house]` together, in the same call —
+  there are exactly two such mints, `_score_forecasts` (CU2/CU3) and `_production_income`
+  (WG13) — and `sim.grains_minted` at all times equals the sum of every mint credit
+  ever issued. Outside those two mints, grains are TRANSFERRED, never created: WG8
+  moves existing grains buyer→seller and mirrors the per-house ledger (`_house_grains`,
+  `:2993`) so surfacing stays consistent. Sum of `currency` across colonies + all
+  `escrow` changes ONLY by a mint credit; it is otherwise invariant across a
+  settlement.
 - **Non-negativity:** a buyer pays ONLY from prepaid `escrow`, and prepays the NEXT
   interval only if solvent; `buyer.currency` never goes below 0. A cash-poor buyer
   simply accrues `nonviable` and is closed (WG10). This is the F2 liquidity
@@ -720,18 +725,32 @@ off surfaced values; surfacing consumes no RNG and mutates no sim state.
   back to whole items. WGA-6 tests on `food`. A fractional-carry ledger for discrete
   goods is out of scope (matches M1's discrete-split note).
 
-## WG13 — Liquidity floor (post-playtest reconciliation)
+## WG13 — Production-scaled income (revised 2026-07-25; supersedes the flat liquidity floor)
 
 A 3000-step enabled playtest revealed the market never transacted: grains mint only
-from forecast accuracy (`_score_forecasts`), and colonies forecast their own food
-too poorly to earn any, so `currency` stayed 0 and the WG4 liquidity gate always
-failed. WG13 adds a bootstrap floor: each `SETTLEMENT_INTERVAL`, inside
-`_labor_market_tick` (so it is reached ONLY when `WAGE_ENABLED` — default-neutral
-preserved), any living colony with `currency < ECON_GRAIN_FLOOR (60.0)` is topped up
-to that floor. This seeds initial liquidity (and respawned colonies); trade then
-recirculates grains by transfer, diverging balances by comparative advantage. NOTE:
-this is a bootstrap, not a real grain economy — tying grain income to
-production/population is a deferred CU-scope improvement (see docs/GOD_REVIEW_economy).
+from forecast accuracy (`_score_forecasts`). The FIRST fix (2026-07-11) added a flat
+`ECON_GRAIN_FLOOR (60.0)` top-up — but that was an undeclared SECOND mint that
+contradicted the single-mint invariant this spec and SPEC_CURRENCY both stated, and
+degenerate: below the floor, grains had zero marginal value (a colony would be topped
+back to 60 regardless), so WGA-2's "both sides strictly gain" was false for any
+counterparty under it.
+
+**Root cause, measured (2026-07-25):** `_score_forecasts` only fires when a colony
+invokes the PREDICT terminal tool (TL3, port 7 value 4) — which requires a built
+Machine-Age controller and `TERMINAL_UNLOCK` ticks of uptime. A 3000-step economy-arc
+playtest measured **zero** forecast-mint income across all colonies — not "poor
+accuracy," no forecasts were ever made. The flat floor was compensating for an income
+path that is, in practice, unreachable without deep unrelated tech progress.
+
+**The fix.** `_production_income` (`_labor_market_tick`, gated `WAGE_ENABLED`) mints
+grains from a living colony's net food surplus since its last settlement, at the SAME
+conversion `_score_forecasts` already uses: `reward = (food_delta / GRAIN_SCALE) *
+GRAIN_MINT` — not a new authored rate, the existing one, reused. This is honestly a
+second mint (see the revised WGA-7 invariant above), but an HONEST one: it credits
+`grains_minted`/`house_grains` through the identical ledger path as the forecast mint,
+so CU4's "total useful economic output" counts it, and it mints from REAL food
+production rather than assigning a value out of nothing. Grains keep marginal value at
+every balance — there is no floor that erases the cost of giving one away.
 
 Two implementation bugs the same playtest surfaced were also fixed (code now matches
 this spec's intent): (1) WG4/WG5 labor binding now happens ONLY after the liquidity

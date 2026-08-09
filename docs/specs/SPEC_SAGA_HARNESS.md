@@ -71,3 +71,62 @@ loads/run — the point model once, then the 4b once). Point/rollup models are c
   pheromone mood / war council) must appear and roll into a coherent 3–5 sentence saga.
 - Fail-soft proof: with `langgraph` un-importable, `build_saga → None` and both paths emit the current saga
   unchanged; battery green.
+
+## SH6 — Cross-age repetition fix (2026-07-26)
+
+**Gap found (user report, live screenshot):** consecutive Age entries repeated long phrases
+near-verbatim across different houses/steps — template regurgitation, not a narrative tracking real
+change. `prev_saga` continuity (the raw previous-age TEXT, instructed "do NOT restate it") existed but
+was fighting a STRUCTURED digest that fed the chronicler the identical facts twice in a row whenever a
+house's qualitative state hadn't actually moved.
+
+Two root causes, both in `_digest()` (SH2's `gather`-equivalent, called from `_chronicler_node`):
+1. **Snapshot, not diff.** `_digest()` rendered every living house's full bullet (move/war/drive/
+   food_word/craft/mood) every age, even when nothing had changed — producing byte-identical digest
+   lines age-over-age for a house in a stable state (an ongoing siege, steady rations).
+2. **Fixed "word-mapped signal" strings.** Each qualitative bin mapped to exactly ONE phrase
+   (`"RISING"`, `"bent on {drive}"`, `"armed with {craft}"`, ...), so two DIFFERENT houses in the same
+   bin rendered the identical substring, and the LLM tended to echo it back near-verbatim.
+
+**Fix, `_digest()` (now returns `(text, bits_by_house_id)` instead of just `text`):**
+- Each house's underlying facts collapse to a bit-tuple `(move_label, war_target, drive, food_word,
+  craft, mood)`. Compared against `state['prev_digest_bits']` (threaded in via `SagaState`, sourced
+  from `CasterThread._last_digest_bits`, mirroring the existing `_last_saga` pattern): UNCHANGED bits
+  render a terse `"- HouseName: unchanged — {at war with X | at peace}."` line instead of the full
+  bullet; CHANGED (or first-seen) bits render the full line as before.
+- `_chronicler_node` returns `digest_bits` alongside `saga` so `build_saga()`'s caller can persist it
+  as next age's `prev_digest_bits`. **`build_saga()`'s return type changed**: `Optional[str]` →
+  `Tuple[Optional[str], Dict[int, tuple]]` — `(None, {})` on any failure (SH1's fail-soft contract is
+  unchanged, only the shape of the "nothing happened" sentinel is). All three callers
+  (`saga_cast.CasterThread.run()`, `story_log.StoryLog._summarize()`, `tools/mouse_saga_graph.py`)
+  updated to unpack the tuple.
+- Fixed phrase strings become small synonym pools (`_MOVE_WORDS`, `_DRIVE_FRAMES`, `_FOOD_FRAMES`,
+  `_CRAFT_FRAMES`, `_MOOD_FRAMES`), selected via `_vary(pool, *seed_parts)`: a LOCAL
+  `random.Random(seed_string)` instance seeded from `(house_id, step, field)` — deterministic per
+  house/age/field (reproducible, testable) but not collapsed to one fixed string across houses/ages.
+  **Preserves SH1/SH3's purity invariant** ("consumes NO RNG"): this is a separate `Random` instance
+  seeded from plain data, never the global `random` module, so it cannot perturb or be perturbed by
+  the sim's own RNG stream.
+
+**Fallback continuity gap closed, `saga_cast.narrate()`:** the plain single-call fallback (used
+whenever `build_saga()` raises or returns `(None, ...)`) had NO continuity mechanism at all — the most
+repetition-prone path, silently reached on any LangGraph/Ollama hiccup. `narrate()` gained a
+`prev_saga: str = ""` parameter; when non-empty, the same continuity-instruction block used by
+`_chronicler_node` is prepended to its prompt. `CasterThread.run()` now passes
+`prev_saga=self._last_saga` into the fallback call (line already tracked `_last_saga` for the graph
+path; this is a one-line addition to also feed the fallback).
+
+**Acceptance (`tests/test_saga_graph.py`, no live Ollama required):**
+- `_digest()`: an unchanged house renders the terse form on a repeat call with matching
+  `prev_digest_bits`; ANY single changed bit (tested: `food_word`) makes that house render fully while
+  an untouched sibling stays terse in the SAME call (proves the diff is per-house, not global).
+- The terse "unchanged" line still carries war/peace state.
+- `_vary()` is deterministic for a fixed seed and produces more than one distinct output across a
+  spread of seeds (not a disguised no-op).
+- Two different houses in the identical qualitative bin, sampled across 8 ages, produce more than one
+  distinct rendering (the direct proof the fixed-string mapping was replaced).
+- `narrate()`'s constructed prompt (HTTP call mocked) includes the continuity block iff `prev_saga` is
+  non-empty.
+- Explicitly out of scope for SH6: a post-hoc repetition detector/retry loop, and
+  `story_log._build_prompt` (the separate batch summarizer's own stateless-prompt gap) — left as
+  follow-ups, not attempted here.

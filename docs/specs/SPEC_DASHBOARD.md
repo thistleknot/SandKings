@@ -325,6 +325,22 @@ The web server now starts a `saga_cast.CasterThread` (default `qwen3.5-oc:4b`, 2
 each age into `sim._llm_saga`; `build_state` exposes it as `saga_llm` and the Saga tab renders the LLM
 prose above the event chronicle. Fail-soft: no Ollama → empty feed, game unaffected.
 
+**Bug found and fixed (2026-07-26, user report):** the Saga tab showed the "composing the first age…"
+placeholder forever, never a single LLM entry, even after 1800+ steps — while the terminal's OWN
+B-broadcast screen (`live_view.CasterThread`, a SEPARATE thread writing to a SEPARATE deque
+`self.caster`, not `sim._llm_saga`) narrated fine in the same session. Root cause (confirmed by reading
+the actual call graph, not guessed): the `sim._llm_saga` CasterThread setup lived ONLY inside
+`dashboard.py`'s own `if __name__ == "__main__": main()` block (`dashboard.py:1993-2004` pre-fix) —
+dead code for the entrypoint players actually use. `python sandkings.py --live --web` reaches the web
+server through `live_view.run_live()` → `dashboard.create_app(runner)` directly; it never runs
+`dashboard.py`'s `main()`, so `sim._llm_saga` was never created and the CasterThread never started.
+**Fix:** moved the CasterThread startup into `create_app()` itself, gated on
+`getattr(runner.sim, '_llm_saga', None) is None` so a second `create_app()` call (dashboard.py run
+standalone) never double-starts it. `dashboard.py`'s own `main()` no longer duplicates the setup — it
+gets the same thread for free via its own `create_app(runner)` call. Verified: `tests/test_dashboard.py`
+16/16, full battery green (one pre-existing, order-sensitive `test_semipermeable.py` flake reproduced
+NOT — passes 24/24 in isolation, unrelated to this change).
+
 ### DB13 Acceptance — tests/test_web_interact.py (headless) + live check
 `build_voxels(zmax)` peels (strictly fewer voxels, none above the cut); `keeper_break_block` clears a
 soft voxel and spares STONE/GLASS; `keeper_place_block` fills AIR only and honours the whitelist; both
@@ -366,6 +382,231 @@ Solid/X-ray toggle is gone (everything is translucent by design).
 **Acceptance (DB15, tests/test_web_interact.py):** `volume=True` emits strictly more voxels than the
 exposed shell and than the surface skin (every solid layer present).
 
+## DB16 — Blueprint/Cutaway: greedy-meshed, flat-shaded, 4-layer view (now the DEFAULT iso view, edge mode `none`)
+
+Intent (user, verbatim): "continuous solids are the same shading and continuous openings are another
+transparency layer" — then, refined against a cutaway-earth reference image: "we should have layers:
+above ground / entities (units, objects, plants) / underground openings / ground solids." DB15's
+per-voxel translucent tile-plane look (one plane per voxel, every layer stacked) reads as a busy grid of
+small stickers rather than a clean architectural render, because it has ZERO adjacency merging.
+
+**Revision (2026-07-25):** DB16 shipped as an opt-in toggle alongside DB15's x-ray view. The user then
+asked for it directly, verbatim: "I don't want to have to toggle the isometric view I asked for, I just
+want it on." Cutaway is now the DEFAULT the moment the Iso tab opens (`ISO.blueprint=true` set in
+`buildIsoTools`, button starts in the `on` state reading `💠 X-ray view`) — DB15's translucent x-ray view
+is still fully implemented and one click away, it is simply no longer the default.
+
+**Server (`build_voxel_mesh`, `sim/dashboard.py`):** a greedy-mesher (`_greedy_merge_2d`, the classic
+Minecraft-style rectangle-merge over a 2D face-type grid) runs over all 6 face directions of the solid
+mask, producing three geometry layers:
+- **ground_solid** — every exposed solid face EXCEPT the sky-facing cap: side walls, undersides, and
+  underground chamber ceilings. The continuous earth/rock mass.
+- **above_ground** — the sky-facing cap only (the topmost solid voxel of each column), kept as its own
+  layer per the user's 4-layer split.
+- **opening** — merged floor patches for underground/enclosed air cells resting on solid (tunnel and
+  chamber floors), typed by the solid they rest on.
+
+Each merged quad is `{layer, axis, sign, coord, u0, v0, uw, vh, ty}` — a rectangle in grid coordinates on
+one of the 6 axis-aligned planes, not a per-voxel primitive. `GET /api/voxel_mesh?zmax=` mirrors the
+`zmax` peel convention. Entities (layer 2 — units/objects/plants/beasts/maw) are UNCHANGED: the client
+still reads `D.ents` from the existing `/api/voxels` payload and reuses the same always-opaque,
+camera-facing sprite loop (factored into a shared `isoBuildEntities(D)` so `isoBuild` and the new
+`isoBuildMesh` both call one implementation, not two copies).
+
+**Client (`isoBuildMesh`, `isoQuadCorners`, embedded JS in `sim/dashboard.py`):** each layer becomes ONE
+`THREE.BufferGeometry` (not one `InstancedMesh` per voxel) built directly from the merged quads' corner
+coordinates, with per-vertex flat shading: face brightness by orientation reuses DB13's original fake-AO
+ratios (top 1.0, N/S 0.8, E/W 0.62, bottom 0.45) — now applied to large merged quads instead of per-cube
+vertex colors, so the shading model already established in this codebase is reused, not reinvented.
+
+**Revision 2 (2026-07-25, user verbatim): "the intent here is to have x-ray vision to see through solid
+blocks which have a single transparency effect applied to them ... this allows us to see the outlines of
+tunnels and structures ... treat all solid blocks as a single transparency strength, add outlines to
+surface/open air."** The opaque flat-shaded look from Revision 1 is replaced:
+- **One uniform transparency strength** (`ISO_SOLID_OPACITY = 0.4`) applies to EVERY solid quad —
+  `ground_solid` and `above_ground` alike, no more opaque-vs-depth-graded distinction. This is the x-ray
+  effect: every solid reads at the same translucency regardless of depth or layer.
+- **An explicit edge-line overlay per quad** (`THREE.LineSegments`, built directly from each merged
+  quad's 4 border corners — not `THREE.EdgesGeometry`'s angle-threshold detection, which does not merge
+  coincident vertices across an unindexed multi-quad geometry) keeps every quad's silhouette crisp even
+  at low fill alpha — this is what "outlines of tunnels and structures" means: the boundary between solid
+  and open space stays legible through the translucency, independent of the fill. Solid quads get a dark
+  outline (`ISO_OUTLINE_COLOR`); `opening` quads (already the brighter, higher-opacity 0.85 tunnel-floor
+  layer) get a bright outline (`ISO_OPENING_OUTLINE_COLOR`) — directly answering "add outlines to
+  surface/open air."
+- **Deferred, explicitly out of scope:** the user also asked for "kernel density estimates to draw
+  clusters of similar material so as to smooth out the representation (vs jagged changes in adjacent
+  blocks)" — true KDE/density-field smoothing of the voxel silhouette (e.g. a marching-cubes-style
+  isosurface over a blurred occupancy field) is a materially larger, separate algorithmic undertaking
+  from the greedy-mesh rectangle merge this spec implements, which preserves blocky edges (it merges
+  same-type flat faces, it does not smooth silhouettes). Flagged rather than attempted piecemeal.
+
+**Revision 3 (2026-07-25, user verbatim, after seeing Revision 2 render): "remember populous? ... it's
+still hard to make out where tunnels are ... think like water. water you can literally see through.
+imagine water doesn't get darker as you look through it. treat matter just like this: the only thing
+that is solid, are LINES that mark the boundary between matter (water meeting air, objects on surface
+(in tunnels) meeting air, ground meeting air) and open air."** Diagnosis: Revision 2's uniform-alpha FILL
+was itself the named defect — stacking many translucent quads (every underground layer along the view
+ray) accumulates alpha like looking through stacked tinted glass, getting visibly darker with depth. A
+lower opacity constant does not fix this; the accumulation is inherent to rendering ANY fill polygon per
+layer. The fix removes the fill polygon entirely:
+- **No mesh, no fill, at all.** `isoBuildMesh` no longer creates a `THREE.Mesh`/triangle geometry for
+  any layer. The ONLY geometry per layer is the boundary-line `THREE.LineSegments` (already built for
+  Revision 2's outline overlay) — now it is the sole visual representation, not an overlay on top of a
+  fill. With no fill polygon there is nothing to stack or accumulate, so depth never darkens a view —
+  literally the "water you can see through" requirement.
+- **Lines take the material's own color**, not a flat outline tint: each quad's boundary line color
+  comes directly from `ISO._pal[type]` (or `ISO_OPENING_COLOR` for the opening/tunnel-floor layer), so a
+  water boundary reads blue, a stone boundary reads grey, sand reads tan — "water meeting air, ground
+  meeting air" each get a materially distinct line identity, per the user's own framing. Face-orientation
+  shading is dropped (the line IS the material, not a lit facet).
+- This is a simplification, not an addition: `ISO_SOLID_OPACITY`, `ISO_OUTLINE_COLOR`, and
+  `ISO_OPENING_OUTLINE_COLOR` (Revision 2 constants) are removed; `ISO_FACE_SHADE` (carried since
+  Revision 1) is also removed, since there is no fill to shade.
+- **Corrected by Revision 4 immediately below — this was a misread.** The user's own follow-up:
+  "you didn't fill in the shaded transparency layers (for land and water) ... I gave you a water
+  analogy that you can see the COLOR of the water, I expect the same for land." Removing the fill
+  was never the ask; "water you can see through" meant the fill shouldn't *darken with depth*, not
+  that there should be no fill. Kept in this log as a record of the misdiagnosis, not as guidance.
+
+**Revision 4 (2026-07-25, user verbatim, correcting Revision 3): "you didn't fill in the shaded
+transparency layers (for land and water) ... I gave you a water analogy that you can see the color of
+the water, I expect the same for land, it just has a transparency alpha that is consistent throughout
+wherever that continuous space draws through."** The real defect was never "a fill exists" — it's that
+STANDARD alpha-over blending makes N stacked same-colored translucent quads along a view ray compound
+darker/denser than one quad alone (this is what "gets darker as you look through it" names, on both
+attempts). The fix is the blend equation, not the fill's existence or its opacity value:
+- **Fill returns**, using each quad's own material color (from `ISO._pal[type]`, or `ISO_OPENING_COLOR`
+  for tunnel floors) — "I expect the same [as water] for land": every material is visible by its own
+  color through the translucency, not just outlined.
+- **`THREE.CustomBlending` with `MaxEquation`** (`blendEquation`/`blendEquationAlpha: THREE.MaxEquation`,
+  factors `SrcAlphaFactor`/`OneFactor` for color, `OneFactor`/`OneFactor` for alpha) replaces the default
+  alpha-over blend. Componentwise max means `max(alpha,alpha,...,alpha) = alpha` and
+  `max(color,color,...,color) = color` no matter how many same-material quads lie along the ray — the
+  literal implementation of "a transparency alpha that is consistent throughout wherever that continuous
+  space draws through," regardless of depth.
+- **Boundary lines (Revision 3) are KEPT**, layered on top of the fill, not replaced by it — that half of
+  the prior feedback ("much more informative") stands; only the "no fill" conclusion was wrong.
+- **This attempt FAILED and was reverted by Revision 5 immediately below.** Shipped without a way to
+  visually verify it; the live result was fully OPAQUE sand, not translucent at all — worse than the
+  prior state. Root cause, understood only after the screenshot: against an opaque sky background,
+  `MaxEquation` on the color channels converges to whichever operand has the higher raw channel value
+  per component, which in practice reads as the material's own un-attenuated color with no visible
+  blending — not the intended constant-alpha translucency. Kept in this log as a record of the mistake.
+
+**Revision 5 (2026-07-25): reverted to STANDARD alpha-over blending** (`THREE.MeshBasicMaterial`'s
+default `NormalBlending`, `transparent:true`, `depthWrite:false`) — the one technique here that is
+unambiguously correct without live rendering, since `CustomBlending`/`MaxEquation` was shipped on
+plausible-sounding reasoning that turned out wrong in practice. Boundary lines are unchanged. **Honest
+limitation, stated plainly rather than hidden:** standard "over" blending DOES compound somewhat when
+several translucent surfaces of the same view ray stack — that is the nature of alpha compositing, not
+a bug, and a materially different problem from "no fill at all" (Revision 3's mistake) or "wrong blend
+math" (Revision 4's mistake). Truly depth-independent translucency (so N stacked layers of one material
+look identical to 1 layer) requires order-independent transparency — multi-pass depth peeling or a
+weighted-blended OIT accumulation buffer — a separate, materially larger rendering technique, not a
+one-line blend-mode fix. Flagged for the user to evaluate against this real, correctly-blended baseline
+before deciding whether that bigger lift is worth it.
+
+A `⛏️ Cutaway` / `💠 X-ray view` toggle button (`isoToggleBlueprint`) sits beside the existing Surface
+toggle, defaulting to the `on` (Cutaway) state; toggling rebuilds via `isoPoll`'s branch on
+`ISO.blueprint`, and each mode's `isoBuild`/`isoBuildMesh` clears the OTHER mode's Three.js group so they
+never render simultaneously.
+
+**Revision 6/7 (2026-07-26): real order-independent transparency was scoped, planned, implemented, and
+REVERTED after Tier-2 GPU verification caught it failing.** The user asked to "scope the real
+order-independent-transparency fix." Planning (Opus, high effort) rejected weighted-blended OIT WITH
+ARITHMETIC before any code was written: WBOIT's reveal factor is `(1-alpha)^N` regardless of blend
+technique — N=1 gives reveal 0.6, N=3 gives 0.216 at alpha=0.4, nearly identical to plain alpha-over. It
+removes ORDER-dependence, not DEPTH-accumulation, and would have reproduced the exact complaint. The
+recommended technique instead: **per-group single-layer depth peeling** — a depth-only prepass finds the
+nearest surface per pixel per depth group (GL's `min` depth test, inherently order-independent — a
+counting argument, not blend-mode trivia), then a shade pass draws only that one surface. Proven correct
+on paper: exactly one alpha-blend per pixel per group, always, regardless of stack depth.
+
+**Verification plan (per the user's explicit ask, since the orchestrator has no way to visually inspect
+WebGL output in this environment) had two tiers:**
+- **Tier 1** (`tests/test_oit_compositing.py`, pure Python, no GPU): pins today's alpha-over darkening,
+  proves WBOIT would ALSO darken (the rejection, made mechanically checkable), reproduces the exact
+  Revision 4 MaxEquation bug as a regression guard, and proves the single-peel MODEL is depth-invariant
+  by construction. **All 4 tests pass — the design/math is correct.**
+- **Tier 2** (`tools/oit_check.html`, real GPU, self-contained, opens from disk): renders 5 columns of
+  1/2/4/8/16 stacked identical translucent quads through the actual `isoRenderCutaway()` six-pass
+  sequence and reads back real pixels. **This is where it failed.** The orchestrator ran it directly
+  (via a local HTTP server + a headless browser, since `file://` was blocked) rather than asking the
+  user to: N=1 matched the hand-computed expected value exactly (86,118,109), but N=2/4/8/16 all showed
+  progressive, non-invariant darkening — the exact defect the technique was supposed to eliminate.
+
+**Root-cause isolation (six independent GPU experiments, not a single failed attempt written off as
+"broken"):** a minimal 2-object (near/far) test reproduced the failure outside the full quad-merge
+pipeline. Confirmed via direct experiment, not inference:
+1. The exact same depth-only-prepass-then-shade-pass mechanism, using OPAQUE materials, correctly
+   restricts drawing to the nearest object — the multi-pass override-material TECHNIQUE itself is sound.
+2. The SAME mechanism, using `transparent:true` materials (matching the real fill), fails — both
+   objects blend regardless of which is nearer.
+3. `depthTest:true` vs `depthTest:false` on the transparent materials produced IDENTICAL (wrong)
+   output — proof the depth test is not being applied at all for transparent materials in this render
+   path, not a precision/threshold issue.
+4. Ruled out `side` (FrontSide vs DoubleSide) and `renderer.sortObjects` (true vs false) as the cause —
+   identical failure either way.
+5. Forcing `transparent:false` (the setting proven to respect depth test in experiment 1) while still
+   requesting `blending`/`opacity` showed that three.js does not apply blending at all when
+   `transparent:false` — opacity/blending are silently no-ops, confirming the two properties are coupled
+   in a way that makes this specific technique unworkable with `MeshBasicMaterial` as configured.
+
+**Conclusion: this is a genuine, empirically-confirmed limitation of the vendored three.js r128 build
+(or this specific material/multi-pass configuration against it) — not a guess, not GPU blend-mode
+trivia shipped on plausible-sounding reasoning (that was Revision 4's mistake, and this revision's whole
+point was to NOT repeat it).** A real fix would require abandoning native transparent-material
+GL blending entirely — e.g. a custom `ShaderMaterial` that manually computes the blended output color
+against a framebuffer-texture read of the prior pass, avoiding `material.transparent` and native GL
+blend state altogether. That is a materially larger rendering rewrite (render-to-texture pipeline,
+custom GLSL, a second full engineering pass with its own verification burden) than this task scoped,
+and is NOT attempted here. **Reverted: `isoLoop`, `isoInit`, and `isoBuildMesh` are back to the Revision
+5 state** (standard alpha-over blending, the last verified-working baseline). `tests/test_oit_compositing.py`
+and `tools/oit_check.html` are KEPT — the Tier 1 tests remain a correct, passing record of the rejected-
+technique math, and the Tier 2 harness is the artifact that caught this before it shipped; both are
+reusable if a future session takes on the shader-based rewrite.
+
+**Revision 8 (2026-07-26): boundary-line density — five cyclable edge modes, `none` confirmed and made
+default.** With Revision 5's alpha-over fill as the stable baseline, the remaining complaint was line
+density: every merged quad drawing all 4 border edges reads as a dense wireframe overlay ("way less
+lines" than a Tron-style neon cityscape, per the user's reference image). `ISO_EDGE_MODES` cycles through
+five boundary-line strategies via the `▦ edges: ___` toolbar button (`isoCycleEdgeMode`), so they can be
+A/B'd live without a reload:
+- **`full`** — every quad draws all 4 edges (the original, densest baseline).
+- **`silhouette`** — an edge draws only where it borders a different material or open air (interior edges
+  between same-type coplanar quads are suppressed).
+- **`coarse`** — silhouette edges thinned further to a coarser grid stride, for large flat spans.
+- **`phase`** — edges fade in/out over time (a phased visibility cycle) rather than being statically
+  present or absent, tested as a middle ground between `full` density and `none`'s total silence.
+- **`none`** — no boundary lines at all. The user's own proposal, explicitly speculative ("I'm not sure
+  how that would look"): let the stacked translucent fills alone imply every shape; open air is simply
+  the absence of a quad, so it already reads as empty space at zero extra draw cost. Implemented as an
+  early `return` inside `isoBuildMesh`'s per-quad `forEach`, placed after the fill push but before the
+  4-edge line-building loop — skips only that quad's edge contribution, `lineVerts`/`lineColors` stay
+  empty for the whole layer when every quad takes this path.
+
+**Verified against the user's live `terrarium.db` world (not a synthetic fixture), screenshots
+side-by-side, user's own judgment call, not the orchestrator's:** `none` mode was screenshotted at
+multiple zoom levels including a full-map view with entities, water, and multi-level terrain visible
+simultaneously. User-raised ambiguity case — a low-lying open area that looked like it could be a walled
+pit vs. true open sky — was resolved by the user's own reasoning, confirmed correct: this rendering has
+no "unknown/unfilled" state. Every voxel is either colored (occupied, tinted to its material) or entirely
+absent (open, reads as flat background blue with zero terrain tint) — there is no rim-only/floor-hidden
+case that `none` mode could render ambiguously, because a floor or wall that exists would itself be a
+colored quad. **User confirmed `none` is ready; it is now the default `ISO.edgeMode`** (`buildIsoTools`,
+previously defaulted to `silhouette`) — `full`/`silhouette`/`coarse`/`phase` remain one click away via the
+same toggle button for comparison, none were removed.
+
+**Acceptance (DB16, `tests/test_web_interact.py`):** a large uniform block's exposed face merges into
+exactly ONE quad spanning its full footprint (not one per voxel) — the direct proof merging happened;
+every quad's type is a single real `VoxelType` and has positive area (no degenerate/mixed-type quads);
+quad layers are exactly `{ground_solid, above_ground, opening}` and every `above_ground` quad faces `+`
+(the sky-facing convention); `zmax` peels the mesh endpoint the same way it peels `/api/voxels`. Verified:
+`node --check` on the extracted embedded JS passes (no syntax errors introduced); full `run_tests.py`
+battery green (web/view-layer-only change, no sim logic touched, DB13/DB14/DB15 untouched and still pass
+their own existing acceptance tests).
+
 ## Status / Reconciliation
 - Drafted + implemented 2026-07-09 (same session). Delta:
   - build_state coerces every numeric field to native Python
@@ -379,9 +620,8 @@ exposed shell and than the surface skin (every solid layer present).
     /api/frame.png (valid PNG); keeper POSTs mutate + disarm auto.
     13/13 test suites green incl. tests/test_dashboard.py (9).
   - Deps: fastapi, uvicorn, pillow (numpy already present). No pygame.
-- DB9 drafted 2026-07-11. Economy runtime toggle mirrors the exact
-  `--bargain` set-list (sandkings.py:7136-7140). NOT yet implemented —
-  awaiting haiku_worker. Notable design calls: (a) `{on: bool}` idempotent
+- DB9 drafted 2026-07-11, implemented. Economy runtime toggle mirrors the exact
+  `--bargain` set-list (sandkings.py:7136-7140). Notable design calls: (a) `{on: bool}` idempotent
   set over blind flip; (b) NO `_disarm_auto` (economy is a world-rule
   switch, not a welfare wand); (c) OFF restores CAPTURE_CHANCE=0.0 by
   value; (d) EC3 finally-restore is mandatory to protect the shared

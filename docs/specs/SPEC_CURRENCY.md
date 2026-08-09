@@ -12,12 +12,19 @@ its world well produces valuable predictions, and the accumulated
 
 > Cross-ref (inbound): grains are the MEDIUM of the inter-colony economy —
 > the wage market settles labor/license/goods contracts by transferring these
-> grains (never minting), and a colony's grain balance is a liquidity
-> constraint on hiring. `_score_forecasts` (CU2/CU3) stays the ONLY mint; the
-> economy only moves grains around. See `SPEC_WAGES.md` (WG8 settlement,
-> WG13 liquidity floor) and `SPEC_BARGAIN.md` (mode selection). Grains also
-> feed native-tech research as the first SINK (`SPEC_TECH.md` TE9) and weigh
-> into `composite_power` (`SPEC_LABOR.md` LV4).
+> grains (never minting outside the two declared mints below), and a colony's
+> grain balance is a liquidity constraint on hiring. See `SPEC_WAGES.md` (WG8
+> settlement, WG13 production income) and `SPEC_BARGAIN.md` (mode selection).
+> Grains also feed native-tech research as the first SINK (`SPEC_TECH.md`
+> TE9) and weigh into `composite_power` (`SPEC_LABOR.md` LV4).
+
+**Conservation invariant (word-for-word identical in SPEC_WAGES WGA-7):** every
+grain entering the world routes through a mint that credits `colony.currency`,
+`sim.grains_minted`, and `sim.house_grains[house]` together, in the same call —
+there are exactly two such mints, `_score_forecasts` (CU2/CU3) and
+`_production_income` (SPEC_WAGES WG13) — and `sim.grains_minted` at all times
+equals the sum of every mint credit ever issued. Outside those two mints, grains
+are TRANSFERRED, never created.
 
 ## CU1 — The ledger
 Per-colony `colony.currency` (float, grains earned in this maw's life)
@@ -61,6 +68,23 @@ and house_grains; scoring only fires past target_step and only for
 living colonies; the forecast clears after scoring; the ledger pickles;
 the dashboard exposes grains; evolution sim inert.
 
+## CU6 — The second mint: production-scaled income (2026-07-25)
+Measured: `_score_forecasts` requires a colony to have invoked the PREDICT
+terminal tool, which itself requires a built Machine-Age controller +
+`TERMINAL_UNLOCK` ticks of uptime — over a 3000-step economy-arc playtest,
+forecast-mint income was ZERO for every colony. An earlier fix (WG13, now
+superseded) patched around this with a flat top-up that was an undeclared,
+undocumented mint. `_production_income` (`SPEC_WAGES.md` WG13, gated
+`WAGE_ENABLED`) is the DECLARED second mint: a living colony's net food
+surplus since its last settlement mints at the SAME `GRAIN_SCALE`/`GRAIN_MINT`
+conversion CU2 already defines. It credits `colony.currency`,
+`sim.grains_minted`, and `sim.house_grains` through the identical call
+pattern as `_score_forecasts`, so CU4's surfaced total counts it. Grains
+minted this way are real (backed by measured food production), not assigned
+from nothing — the useful-work principle (§ top of file) still holds: surplus
+food IS the useful work a colony without a Machine-Age controller can still
+prove.
+
 ## Status / Reconciliation
 - Drafted + implemented 2026-07-09 (same session). Verified: a zero-error
   forecast mints full GRAIN_MINT, a wild one mints 0, a half-error one
@@ -74,5 +98,11 @@ the dashboard exposes grains; evolution sim inert.
 - 2026-07-11 — Economy-arc alignment: added the inbound cross-ref noting
   grains are the medium the wage/bargain economy transfers (SPEC_WAGES/
   BARGAIN), the tech-research sink (SPEC_TECH TE9), and a `composite_power`
-  term (SPEC_LABOR LV4). No mechanic change: `_score_forecasts` stays the
-  only mint.
+  term (SPEC_LABOR LV4). No mechanic change at that time: `_score_forecasts`
+  was still the only mint.
+- 2026-07-25 — CU6: `_production_income` (SPEC_WAGES WG13, revised) is now a
+  second, DECLARED mint, added because measurement showed `_score_forecasts`
+  income is zero without deep Machine-Age progress. Superseded the flat
+  `ECON_GRAIN_FLOOR` top-up (an undeclared mint that also zeroed marginal
+  grain value below the floor). The conservation invariant is restated above
+  to name both mints explicitly, word-for-word identical in SPEC_WAGES WGA-7.

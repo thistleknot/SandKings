@@ -140,25 +140,33 @@ keeper's insight that the trace idea and actor-critic are the SAME algorithm (AC
 
 ## Increments (each mouse-gated)
 
-> **BUILD NEXT: L1.** Per the 2026-07-20 future-directions review, L1 is the immediate next build — it is pure
-> measurement (no game change, no gate, byte-identical by construction), it is the cheapest rung, and it makes every
-> later feature falsifiable against survival before any fitness rewrite is attempted. L2/L3 are scheduled behind it and
-> must carry the two-timescale staleness guard above. This spec stays DESIGNED-NOT-BUILT until L1 lands.
+> **BUILD NEXT: L2.** L1 landed (below) — the antenna clears the survival bar. L2/L3 are next and must carry the
+> two-timescale staleness guard above and the no-authored-constants rule (derived γ/λ, not a hand-tuned 0.9).
 
-- **L1 (BUILD NEXT):** the feature-lift **mouse** — measure antenna survival lift (on/off, calibrated/defective) in an
-  ISOLATED accelerated harness, not the full game. Answers "does it add value" before any fitness rewrite.
-  - **Mouse-first, per [[mouse-model-testing]].** The full game is NEVER the test loop. L1 is a standalone harness
-    (sibling of `tools/mouse_antenna.py` / `tools/mouse_antenna_cull.py`) that instantiates ONLY the real antenna
-    component (the same `_antenna_*` encode/prior/decide logic) and runs units through a controlled mix of true-foe and
-    kin/ally lethal encounters. It does NOT construct `SandKingsSimulation`.
-  - **Measure a scale-INVARIANT survival quantity**, so the result translates to macro without depending on game
-    cadence: the **fraction of units still alive after a fixed number of lethal encounters**, and/or
-    **encounters-to-death**, for antenna-ON vs OFF and calibrated vs defective band. NOT full-game `steps_alive`.
-  - **Acceptance:** the mouse reports the lift's sign + magnitude across ≥3 varied conditions (seed / band-crowding /
-    foe-mix — a permutation battery, not one case), question→curve in ≤10 min. Prior single-seed full-game reading was
-    +45%; L1 replaces that with a cadence-independent mouse verdict. Zero `sandkings.py` change; byte-identical.
-  - **The existing `tools/lift_antenna_survival.py` (full-game A/B) is DEMOTED to a later, single confirmatory check**
-    — the final in-game validation AFTER the mouse verdict, never the debugging loop ([[mouse-model-testing]]).
+- **L1 (BUILT + PASSED, 2026-07-25):** the feature-lift **mouse** — measures antenna survival lift (calibrated vs
+  defective band, vs the omniscient ceiling) in an ISOLATED accelerated harness, not the full game.
+  - **Mouse-first, per [[mouse-model-testing]].** The full game is NEVER the test loop. L1 is
+    `tools/mouse_antenna_lift.py`, a standalone harness (sibling of `tools/mouse_antenna.py` /
+    `tools/mouse_antenna_cull.py`) that instantiates ONLY the real antenna component (the same
+    `_antenna_decide` encode/genetic-prior/Boltzmann logic, constants mirrored and guarded by
+    `tests/test_antenna_mirror.py`) and runs units through a controlled stream of lethal foe/kin encounters. It does
+    NOT construct `SandKingsSimulation`.
+  - **Measures a scale-INVARIANT survival quantity**: mean **encounters-to-death**, normalized to [0,1] by a fixed
+    horizon (`N_ENC=24`) — chosen over fraction-alive-at-N because the latter saturates near 0 over a long lethal
+    horizon and can't separate a good band from a mediocre one.
+  - **L1 RESULT:** `tools/mouse_antenna_lift.py`, 3 arms (omniscient / calibrated / defective) x 4 conditions (two
+    spread-foe seeds, one off-manifold CROWDED-foe stress case, one foe spacing at the shipped game's actual
+    signature geometry — `own ± ANTENNA_COMB`, since in-game colony signatures sit at
+    `(colony_id % SIGNATURE_PEGS)/(SIGNATURE_PEGS-1)`). LIFT (calibrated − defective) positive in all 4 conditions,
+    mean **+0.14**, clearing its own cross-condition dispersion (std 0.11) — a derived pass bar, not an authored
+    threshold. COST (omniscient − calibrated) +0.84 — the realism price of a settled genetic-instinct band versus a
+    free perfect oracle. **Verdict: L1 passes — the antenna earns its compute; proceed to L2.**
+  - Two lessons carried into L2: (a) fraction-alive-at-N saturates — encounters-to-death is the metric that survives
+    into any later online-trace measurement; (b) calibration must stay non-lethal (protected warm-up) or exploratory
+    mis-fires swamp the settled-discrimination signal L2's trace is meant to credit.
+  - **`tools/lift_antenna_survival.py` (full-game A/B) is DEMOTED to a later, single confirmatory check** — the
+    final in-game validation AFTER the mouse verdict, never the debugging loop ([[mouse-model-testing]]). Not yet
+    run as part of L1; scheduled before L2 ships to the live game.
 - **L2 (AMENDED — measurement, not a gradient learner):** a per-spawn online survival **eligibility trace** over
   `steps_alive` that CREDITS the genes/features that kept a unit alive, folded into the **GA's fitness score** (not an
   online policy-gradient update on a within-life actor). Derived γ/λ. This keeps the cheap online credit signal H2's
