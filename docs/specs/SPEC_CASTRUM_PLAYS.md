@@ -1,9 +1,12 @@
 # SPEC — Castrum Plays: the maw as coach, calling from an evolving playbook (CP1–CP7)
 
-Status: **SHIPPED, behind `CASTRUM_PLAYS_ENABLED = False` (opt-in, not yet baseline-ON)**. Layer:
+Status: **SHIPPED, BASELINE-ON** — the entrypoint sets both `CASTRUM_PLAYS_ENABLED = True` and
+`CASTRUM_DEPLOYMENT_ENABLED = True` (Increment 2, per-caste deployment); the module-level defaults stay
+`False` so the offline battery remains byte-identical. Layer:
 **Requirements + Structural** (the play data structure, the call/select loop) **+ Behavioral** (the
 field-test/reuse loop). Implemented in `sim/sandkings.py` (`_castrum_*` methods,
-`CASTRUM_PLAYS_ENABLED`/`CASTRUM_PLAY_LIBRARY_SIZE`); mouse harness `tools/mouse_castrum_plays.py`;
+`CASTRUM_PLAYS_ENABLED`/`CASTRUM_DEPLOYMENT_ENABLED`/`CASTRUM_PLAY_LIBRARY_SIZE`); mouse harness
+`tools/mouse_castrum_plays.py`;
 acceptance tests `tests/test_castrum_plays.py` (CP7). See "Build notes" at the end of this file for
 the concrete implementation decisions CP1-CP7 left open.
 
