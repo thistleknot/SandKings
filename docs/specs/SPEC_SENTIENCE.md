@@ -75,7 +75,8 @@ react. Still refines the baseline, never overrides it. Off (battery default) ->
   once; plasticity mutates within [0,1] and scales the learner's
   update; dreams replay only in Chill and only with memory; all new
   state pickles; EnhancedSandKingsSimulation remains inert.
-- Soak: 3 years with --use-neural genomes forced: no crash, sps >= 4
+- Soak: 3 years with neural genomes forced (baseline-ON; `--no-neural`
+  opts out): no crash, sps >= 4
   (full-neural baselines ~5.5 sps; forward passes are the budget, see
   reconciliation), resonance measurably > 0.2 in at least one sample,
   a winter dream logged, no liveness regression.

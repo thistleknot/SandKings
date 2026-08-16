@@ -1,6 +1,6 @@
 # SPEC — Aztec/Cortés new order: suzerainty, Pax, tribute, revolt
 
-Status: IN PROGRESS (War & Survival arc, Phase 4). Baseline-ON, opt-out `--no-suzerain`. Amends
+Status: IMPLEMENTED (War & Survival arc, Phase 4). Baseline-ON, non-optional (no disable flag). Amends
 SPEC_POLITICS §P7 (hegemon). Closes the loop: endemic war → a dominant power imposes a tribute order →
 the order decays → revolt → war resumes. Depends on Phase 3 (endemic war must exist for a conqueror to
 end it).

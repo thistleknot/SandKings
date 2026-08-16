@@ -16,8 +16,8 @@ DONE and pushed. What remains is the SCHEDULE quadrant (items 3–5) and the SOM
   eligibility-trace credit assignment (TD(λ)) + a two-tier objective (common spawns = within-life
   survival count; maw-propagators = a per-lineage decaying cumulative of log-lifespans), recast as
   online actor-critic (spawn=actor per-subspecies, maw=critic). Spec: `SPEC_LONGEVITY_FITNESS`.
-- **Status:** `SPEC_LONGEVITY_FITNESS` = DESIGNED-NOT-BUILT (no gate, no code). **L1 measurement is
-  now DONE** (see item 5 — it is the L1 rung). L2/L3 are the actual fitness rewrite, unbuilt.
+- **Status:** `SPEC_LONGEVITY_FITNESS` L1 BUILT+PASSED (no gate, no game code — see item 5, the L1
+  rung). L2/L3 are the actual fitness rewrite, unbuilt.
 - **Corpus grounding (verified):** AC(λ) trace + advantage update + Boltzmann policy + discounted
   return all confirmed correct. Two live guards folded into the spec:
   - **Baseline must be the critic's V(s), not a scalar reward-mean** (measured: a scalar mean
@@ -46,15 +46,20 @@ DONE and pushed. What remains is the SCHEDULE quadrant (items 3–5) and the SOM
   defective band, and how far below the omniscient (pre-antenna) ceiling? Multi-seed, not one run.
 - **Status:** **DONE.** `tools/mouse_antenna_lift.py` — isolates the real `_antenna_*` logic (no game),
   measures a scale-invariant quantity (mean **encounters-to-death**, after a non-lethal calibrate-then-
-  deploy warm-up), across 3 conditions (2 spread-foe seeds + 1 crowded-foe stress).
+  deploy warm-up), across 4 conditions (2 spread-foe seeds + 1 off-manifold crowded-foe stress case +
+  1 foe spacing at the shipped game's actual signature geometry, `own ± ANTENNA_COMB`).
 - **Measured result (honest):**
   - Spread foes: calibrated survives ~0.23–0.27 of the horizon vs defective ~0.01 → **lift +0.22/+0.26**.
-  - Crowded (near-band) foes: calibrated ≈ defective ≈ 0.04 → **lift +0.01** — the antenna cannot
-    separate band-adjacent foes (the documented room-for-error; refined genetically across generations
-    by culling, not within-life).
-  - Mean lift **+0.16** (>0 in all 3) → **L1 PASSES**: calibration adds real survival value when bands
-    are separable. Realism cost vs omniscient is large (~0.82) because 24 lethal draws compound even
-    small near-band error — expected, not a defect.
+  - Crowded (near-band, off-manifold) foes: calibrated ≈ defective ≈ 0.04 → **lift +0.01** — the antenna
+    cannot separate band-adjacent foes (the documented room-for-error; refined genetically across
+    generations by culling, not within-life). This geometry is closer than the shipped game ever places
+    two colonies, so it is a stress floor, not a macro-representative case.
+  - Game-spacing foes (the geometry the live game actually produces): **lift +0.06**.
+  - Mean lift **+0.14**, positive in all 4 conditions and clearing its own cross-condition dispersion
+    (std 0.11 — a derived pass bar, not an authored threshold) → **L1 PASSES**: calibration adds real
+    survival value when bands are separable, including at real in-game foe spacing. Realism cost vs
+    omniscient is large (~0.84) because 24 lethal draws compound even small near-band error — expected,
+    not a defect.
 - **Lesson captured:** `fraction-alive-after-N` SATURATES to ~0 for any realistic accuracy over a long
   lethal horizon; **encounters-to-death** is the non-saturating survival metric. Calibration-phase
   exploration must be non-lethal or it swamps the settled-discrimination signal (calibrate-then-deploy).

@@ -261,6 +261,19 @@ This is the lineage, mapped to the specs and mechanics each one shaped.
   whip. (SPEC_DIFFUSE_RESISTANCE WW1–WW3; the codex `commerce` lesson already teaches it; ties the
   emergent castle/fortress structures to the whip-order overlord.)
 
+- **Tecmo Bowl (and the Roman castrum)**: a playbook you call from, not a unit you micromanage. Tecmo
+  Bowl hands the coach a small menu of named plays — each one a pre-drilled formation that resolves
+  itself once called. Pair that with the Roman castrum: a legion that could stake out the SAME
+  rectangular camp grid anywhere, because every cohort already knew its assigned stretch of ditch and
+  its spot in the rows, so a fortified position rose in hours, not days, and held under Caesar's
+  surprise at the Sabis precisely because the DRILL was already known before the crisis. Fuse the two:
+  the maw as a coach calling from an evolving playbook of castrum layouts and frontier
+  offense/defense formations — not hand-authored tactics, but plays that emerge, get field-tested, and
+  get reused in proportion to the long-term reward they actually delivered (SPEC_CASTRUM_PLAYS, a new
+  design-before-build spec — see SPEC_INDEX). Ties into the existing fitness-weighted reuse pattern
+  (SPEC_SELECTION) and the maw's own learned directive (`colony.maw_directive`) rather than a scripted
+  tactics tree.
+
 ## Kindred Games (researched 2026-07 — fuel for future features)
 
 - **RimWorld's AI Storyteller** (Cassandra Classic / Phoebe Chillax / Randy

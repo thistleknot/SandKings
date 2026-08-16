@@ -3,8 +3,8 @@
 Layer: **Requirements** + **Behavioral** (fire spread). Owns shared
 T-numbers **T41–T47**. Governs: trees, bone/wood stores, palisade
 fortifications, crafted weapons with organic decay, and fire in
-`sandkings.py`; viewer surface R29 (SPEC_LIVE_VIEW R25-R31 ledger); anchors M13. Status: draft →
-implement → reconcile (log at bottom).
+`sandkings.py`; viewer surface R29 (SPEC_LIVE_VIEW R25-R31 ledger); anchors M13. Status: implemented →
+reconciled (log at bottom).
 
 ## 1. Intent (user's words)
 

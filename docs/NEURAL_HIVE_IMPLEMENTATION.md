@@ -155,11 +155,11 @@ pruned = colony.genome.brain.prune_weights(threshold=0.01)
 
 ### Command Line
 ```bash
-# Enable neural hive minds
-python sandkings.py --steps 300 --num-colonies 3 --use-neural
-
-# Rule-based mode (default)
+# Neural hive minds — BASELINE, on by default when PyTorch is present
 python sandkings.py --steps 300 --num-colonies 3
+
+# Rule-based mode (opt out)
+python sandkings.py --steps 300 --num-colonies 3 --no-neural
 ```
 
 ### Initialization
@@ -257,7 +257,7 @@ def get_performance_score(self) -> float:
 
 **Test command**:
 ```bash
-python sandkings.py --steps 50 --num-colonies 3 --use-neural
+python sandkings.py --steps 50 --num-colonies 3
 ```
 
 **Output**:
@@ -352,7 +352,7 @@ This creates a **hierarchical, adaptive intelligence** that can respond to threa
    - `SandKingsSimulation.step()`: Periodic pruning
    - `_execute_unit_ai`: Neural AI execution path (soldier branch)
    - `_resolve_conflicts`: Combat mating + folding
-   - `main()`: `--use-neural` CLI flag
+   - `main()`: `--no-neural` CLI flag (neural is baseline-ON; the flag opts out)
 
 ## Conclusion
 

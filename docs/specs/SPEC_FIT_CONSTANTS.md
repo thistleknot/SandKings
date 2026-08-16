@@ -589,7 +589,7 @@ top of each test and restoring them in a `finally`.
 
 ## Status / Reconciliation
 
-- **Drafted 2026-07-11. Spec-first: implementation pending.** A NEW data-side tool
+- **Drafted 2026-07-11. Implemented.** A NEW data-side tool
   `fit_constants.py` (+ `tests/test_fit_constants.py`) — a learned demonstrator that
   searches the four semi-permeable knobs against a healthy-ecology objective and
   REPORTS fitted-vs-inert. It does NOT edit `sandkings.py`.

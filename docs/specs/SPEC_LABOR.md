@@ -382,7 +382,7 @@ but it owns the state the rest of the arc dramatises. What M1 contributes:
 
 ## Status / Reconciliation
 
-- **Drafted 2026-07-10.** Spec-first: implementation pending.
+- **Drafted 2026-07-10. Implemented.**
 - Foundation module (M1). No dependency on M2–M4. M2 `SPEC_SUBJUGATION` sets
   `laboring_for` (capture) and reuses `_credit_labor`, `composite_power`; M3
   `SPEC_WAGES` supplies a bargained `w` via `w_bargain`; M4 `SPEC_BARGAIN` drives

@@ -1,4 +1,4 @@
-"""Acceptance tests for SPEC_POPULATION.md (POP-1..POP-4) - Phase 0 scaffolding.
+"""Acceptance tests for SPEC_POPULATION.md (POP-1..POP-6) - the scrub choke point + its checklist guard.
 
 Phase 0 is inert: with dynamic_population=False (the default), the sim must be
 byte-identical to pre-Phase-0. The new fields and method are defined but unwired.
@@ -8,6 +8,8 @@ Test clauses:
 - POP-2: pop_state defaults POP_ACTIVE, getattr-guarded, pickles
 - POP-3: scrub choke point (_deactivate_slot); ≥3 varied pre-states; clears all stale state except house_grudges
 - POP-4: MAX_COLONIES constant exists; construction with num_colonies ∈ {2,4,8}
+- POP-5: scrub covers the 6 specs shipped since Phase 0 (suzerain/repression/wages/domestication/madness/refugee)
+- POP-6: checklist-enforcement guard — a new per-colony field with no scrub row/PRESERVE entry fails this test
 """
 
 import os
@@ -26,6 +28,13 @@ from sandkings import (
     DYNAMIC_POPULATION,
     POP_ACTIVE,
     POP_DORMANT,
+    POP_SUCCESSION,
+    SPARTAN_LOYALTY,
+    SUCCESSION_WINDOW,
+    CAPTURE_HEALTH,
+    SLOT_SCRUB_SURFACES,
+    SLOT_SCRUB_PRESERVE,
+    Beast,
     Colony,
     ColonyGenome,
     SandKing,
@@ -35,11 +44,11 @@ from sandkings import (
 )
 
 
-def make_sim(seed: int = 11, **kwargs) -> SandKingsSimulation:
-    """Make a fresh sim with optional seed override (mirroring test_terrarium.py)."""
+def make_sim(seed: int = 11, num_colonies: int = 3, **kwargs) -> SandKingsSimulation:
+    """Make a fresh sim with optional seed/num_colonies override (mirroring test_terrarium.py)."""
     random.seed(seed)
     np.random.seed(seed)
-    return SandKingsSimulation(width=40, height=30, depth=12, num_colonies=3, **kwargs)
+    return SandKingsSimulation(width=40, height=30, depth=12, num_colonies=num_colonies, **kwargs)
 
 
 # ============================================================================
@@ -348,3 +357,378 @@ def test_pop4_construction_num_colonies_8():
     assert len(sim.colonies) == 8
     assert sim.pheromones.trails.shape[3] == 8
     assert sim.num_colonies <= MAX_COLONIES
+
+
+# ============================================================================
+# POP-5: scrub covers the 6 specs shipped since Phase 0 (§3.1 rows 15-23).
+# ============================================================================
+
+def test_pop5_scrub_p4_suzerain_repression_wages_beasts_madness_refugee():
+    """P4: suzerain + repression + wages + domestication + madness + refugee scrub clean.
+
+    A different target/colony-count/magnitudes than P1-P3 (fixtures teach the
+    rule, not the instance). Negative controls confirm the scrub is
+    slot-local, not global.
+    """
+    sim = make_sim(seed=23, num_colonies=4)
+    target_cid = 2
+    target = sim.colonies[target_cid]
+    vassal_cid = 0          # a colony target holds as vassal
+    bystander_cid = 1       # untouched — negative control
+    overlord_cid = 3        # a colony that holds target as ITS vassal
+    vassal = sim.colonies[vassal_cid]
+    bystander = sim.colonies[bystander_cid]
+    overlord = sim.colonies[overlord_cid]
+
+    # --- suzerain: target holds a vassal AND is itself a vassal of another house
+    target.overlord_of = {vassal_cid}
+    target.overlord_grudge = 0.4
+    vassal.tributary_to = target_cid
+    vassal.overlord_grudge = 0.6
+    target.tributary_to = overlord_cid
+    overlord.overlord_of = {target_cid, bystander_cid}   # bystander stays a vassal of overlord
+    epoch_before = getattr(sim, '_suzerain_epoch', 0)
+
+    # --- repression
+    target.subjugation_memory = 0.7
+    bystander.subjugation_memory = 0.9   # negative control: must survive
+
+    # --- wages: target as buyer (with a bound laborer) and as seller
+    laborer = SandKing(vassal_cid, (2, 2, 2), UnitType.WORKER)
+    laborer.laboring_for = target_cid
+    laborer.wage_ratio = 0.5
+    vassal.units.append(laborer)
+    contracts = sim._wage_contracts()
+    contracts.append({'kind': 'labor', 'factor': None, 'buyer_id': target_cid,
+                       'seller_id': vassal_cid, 'unit_ids': [laborer.unit_id],
+                       'escrow': 12.0, 'alive': True, 'suspended': False, 'w': 0.5,
+                       'last_reneg': 0})
+    contracts.append({'kind': 'labor', 'factor': None, 'buyer_id': bystander_cid,
+                       'seller_id': target_cid, 'unit_ids': [], 'escrow': 5.0,
+                       'alive': True, 'suspended': False, 'w': 0.5, 'last_reneg': 0})
+    bystander_currency_before = getattr(bystander, 'currency', 0.0)
+
+    # --- domestication: two beasts, one owned by target, one by bystander (negative control)
+    beast_owned = Beast(species='beetle', position=(3, 3, 3), health=10, attack=1,
+                         hunt_range=0, bounty=1)
+    beast_owned.owner = target_cid
+    beast_owned._starve = 2
+    beast_other = Beast(species='beetle', position=(4, 4, 4), health=10, attack=1,
+                         hunt_range=0, bounty=1)
+    beast_other.owner = bystander_cid
+    fauna = sim._fauna()
+    fauna.append(beast_owned)
+    fauna.append(beast_other)
+
+    # --- madness / refugee
+    target.madness = 0.55
+    target.mad = True
+    target.refugee_until = sim.step_count + 200
+
+    # Scrub
+    sim._deactivate_slot(target_cid)
+
+    # --- suzerain assertions
+    assert target.overlord_of == set()
+    assert target.overlord_grudge == 0.0
+    assert target.tributary_to == -1
+    assert vassal.tributary_to == -1, "reciprocal: freed from target's vassalage"
+    assert vassal.overlord_grudge == 0.0
+    assert target_cid not in overlord.overlord_of, "reciprocal: target dropped from its overlord's set"
+    assert bystander_cid in overlord.overlord_of, "negative control: bystander's vassalage untouched"
+    assert getattr(sim, '_suzerain_epoch', 0) > epoch_before
+
+    # --- repression assertions
+    assert target.subjugation_memory == 0.0
+    assert bystander.subjugation_memory == 0.9, "negative control: bystander's memory untouched"
+
+    # --- wages assertions
+    for c in sim._wage_contracts():
+        assert not (c['alive'] and (c['buyer_id'] == target_cid or c['seller_id'] == target_cid))
+    assert getattr(laborer, 'laboring_for', -1) == -1
+    assert getattr(laborer, 'wage_ratio', None) == 0.0
+    assert getattr(bystander, 'currency', 0.0) == bystander_currency_before + 5.0, (
+        "bystander was the buyer on the OTHER contract (target as seller) -- closing that contract "
+        "refunds ITS escrow to the surviving buyer too, regardless of which side cid was on")
+
+    # --- domestication assertions
+    assert beast_owned.owner == -1
+    assert beast_owned._starve == 0
+    assert beast_other.owner == bystander_cid, "negative control: untouched"
+
+    # --- madness / refugee assertions
+    assert target.madness == 0.0
+    assert target.mad is False
+    assert target.refugee_until == 0
+
+    # --- liveness
+    assert not target.is_alive()
+    assert target.pop_state == POP_DORMANT
+
+
+# ============================================================================
+# POP-6: checklist-enforcement guard (§3.1.1) — a new per-colony field with no
+# scrub row/PRESERVE entry fails this test.
+# ============================================================================
+
+def test_pop6_scrub_inventory_is_complete():
+    """Every non-preserved per-colony field must return to a fresh-placeholder
+    (or registry-declared) value after _deactivate_slot. Dirties every such
+    field, scrubs, and diffs against a fresh Colony baseline / the registry's
+    declared cleared_value.
+
+    Known limitation (stated, not papered over): this only auto-detects
+    fields present on colony.__dict__ at dirty-time (i.e. already created,
+    eagerly or lazily). A brand-new lazily-created field that no fixture in
+    this test happens to instantiate is caught only via its own
+    SLOT_SCRUB_SURFACES row (see the stamp loop below), not by the generic
+    diff. The spec rule (§3.1.1) is the actual enforcement; this test is the
+    mechanical half of it.
+    """
+    sim = make_sim(seed=29, num_colonies=3)
+    target_cid = 1
+    colony = sim.colonies[target_cid]
+    baseline = Colony(target_cid, colony.maw.position, ColonyGenome())
+
+    # Stamp every colony-target registry row with a non-default value first,
+    # so lazily-created fields (not yet on __dict__) are covered too.
+    registry_by_field = {row[2]: row for row in SLOT_SCRUB_SURFACES
+                          if row[1] == 'colony' and row[2] is not None
+                          and row[2] not in ('units', 'territory')}
+    for field, row in registry_by_field.items():
+        cleared = row[3]
+        if isinstance(cleared, bool):
+            setattr(colony, field, not cleared)
+        elif isinstance(cleared, (int, float)) and not isinstance(cleared, bool):
+            setattr(colony, field, cleared + 7 if field != 'tributary_to' else 5)
+        elif isinstance(cleared, frozenset) or field == 'overlord_of':
+            setattr(colony, field, {99})
+        else:
+            setattr(colony, field, cleared)
+
+    # Generically dirty every already-materialized, non-preserved attribute.
+    dirtied = []
+    for name, value in list(vars(colony).items()):
+        if name in SLOT_SCRUB_PRESERVE or name == 'units':
+            continue
+        if isinstance(value, bool):
+            setattr(colony, name, not value); dirtied.append(name)
+        elif isinstance(value, int) and not isinstance(value, bool):
+            setattr(colony, name, value + 7); dirtied.append(name)
+        elif isinstance(value, float):
+            setattr(colony, name, value + 0.37); dirtied.append(name)
+        elif isinstance(value, str):
+            setattr(colony, name, "DIRTY"); dirtied.append(name)
+        elif isinstance(value, set):
+            setattr(colony, name, {99}); dirtied.append(name)
+        elif isinstance(value, dict):
+            setattr(colony, name, {'dirty': 1}); dirtied.append(name)
+        # lists and anything else: skip (units handled by row 12 separately)
+
+    sim._deactivate_slot(target_cid)
+
+    for name in dirtied:
+        if name in registry_by_field:
+            expected = registry_by_field[name][3]
+        else:
+            expected = getattr(baseline, name, None)
+        actual = getattr(colony, name)
+        assert actual == expected, (
+            f"per-colony field '{name}' survives _deactivate_slot (got {actual!r}, expected {expected!r}) "
+            f"-- add a row to SLOT_SCRUB_SURFACES + a scrub op in _deactivate_slot, or classify it in "
+            f"SLOT_SCRUB_PRESERVE with a rationale in SPEC_POPULATION.md §3.1"
+        )
+
+    # Registry integrity: every colony-target row's field is actually at its
+    # declared cleared_value post-scrub (catches a declared-but-unimplemented row).
+    for field, row in registry_by_field.items():
+        assert getattr(colony, field) == row[3], (
+            f"SLOT_SCRUB_SURFACES declares '{field}' cleared to {row[3]!r} but _deactivate_slot leaves "
+            f"{getattr(colony, field)!r}"
+        )
+
+
+# ============================================================================
+# POP-13: succession ENTRY is no longer loyalty-gated (§4 revision, NEW
+# acceptance criterion — not to be confused with POP-9's budding-band test,
+# which is unrelated and separately outlined in §7) — any fallen house with a
+# surviving free unit gets a proto-queen attempt, regardless of genome.loyalty.
+# Battery varies loyalty value, aspirant unit type, and free-unit count.
+# ============================================================================
+
+def _kill_maw(colony):
+    colony.maw.alive = False
+
+
+def test_pop13_low_loyalty_house_still_gets_succession_attempt():
+    for seed, loyalty, unit_type, extra_free in (
+        (41, 0.0, UnitType.WORKER, 0),
+        (42, 0.35, UnitType.SOLDIER, 1),
+        (43, 0.69, UnitType.WORKER, 2),   # just under SPARTAN_LOYALTY
+    ):
+        sim = make_sim(seed=seed, num_colonies=3, dynamic_population=True)
+        cid = 1
+        colony = sim.colonies[cid]
+        assert loyalty < SPARTAN_LOYALTY
+        colony.genome.loyalty = loyalty
+        _kill_maw(colony)
+        colony.units = [SandKing(cid, colony.maw.position, unit_type)]
+        for i in range(extra_free):
+            colony.units.append(SandKing(cid, colony.maw.position, UnitType.WORKER))
+
+        sim._check_maw_deaths()
+
+        assert colony.pop_state == POP_SUCCESSION, (
+            f"seed={seed}: low-loyalty house ({loyalty}) did not enter succession — "
+            f"the entry gate is still loyalty-restricted"
+        )
+        assert cid not in sim.pending_respawns
+
+
+# ============================================================================
+# POP-10: succession HAPPY PATH — the aspirant survives to the window's end
+# and molts into a maw, the SAME house restored with SPARTAN_BOOST applied.
+# Battery varies starting loyalty/brain_hidden across 3 cases.
+# ============================================================================
+
+def test_pop10_succession_happy_path_molts_and_restores_house():
+    for seed, start_loyalty, start_brain in (
+        (51, 0.2, 8),
+        (52, 0.7, 10),
+        (53, 0.95, 6),
+    ):
+        sim = make_sim(seed=seed, num_colonies=3, dynamic_population=True)
+        cid = 1
+        colony = sim.colonies[cid]
+        colony.genome.loyalty = start_loyalty
+        colony.genome.brain_hidden = start_brain
+        _kill_maw(colony)
+        aspirant = SandKing(cid, colony.maw.position, UnitType.SOLDIER)
+        aspirant.is_aspirant = True
+        colony.pop_state = POP_SUCCESSION
+        colony.succession_until = sim.step_count  # window already elapsed
+        colony.units = [aspirant]
+
+        sim._succession_tick()
+
+        assert colony.pop_state == POP_ACTIVE, f"seed={seed}: molt did not restore ACTIVE state"
+        assert colony.maw.alive
+        assert aspirant not in colony.units
+        assert colony.genome.loyalty > start_loyalty, "SPARTAN_BOOST must raise loyalty on a successful molt"
+        assert cid not in sim.pending_respawns
+
+
+# ============================================================================
+# POP-11: succession FAILURE (§4/§7 revision) — the heir falls during the
+# window. No pending_respawns entry (no guaranteed replacement). Slot goes
+# permanently POP_DORMANT via _deactivate_slot. Surviving caste (honor guard)
+# is subjugated by a living rival (war target preferred, else nearest living
+# colony) rather than corpsed. Battery: with-war-target, no-war-target
+# (nearest-living fallback), and no-living-rival-at-all (corpse fallback).
+# ============================================================================
+
+def test_pop11_fail_succession_prefers_war_target_as_captor():
+    sim = make_sim(seed=61, num_colonies=3, dynamic_population=True)
+    cid, rival_cid, other_cid = 1, 0, 2
+    colony = sim.colonies[cid]
+    rival = sim.colonies[rival_cid]
+    _kill_maw(colony)
+    colony.pop_state = POP_SUCCESSION
+    colony.succession_until = sim.step_count
+    guard1 = SandKing(cid, colony.maw.position, UnitType.WORKER)
+    guard2 = SandKing(cid, colony.maw.position, UnitType.SOLDIER)
+    colony.units = [guard1, guard2]   # no aspirant present -> the heir fell
+    sim._diplomacy().war_target[cid] = rival_cid
+
+    sim._succession_tick()
+
+    assert colony.pop_state == POP_DORMANT
+    assert cid not in sim.pending_respawns
+    for guard in (guard1, guard2):
+        assert guard in rival.units
+        assert guard not in colony.units
+        assert guard.colony_id == rival_cid
+        assert guard.laboring_for == -1
+        assert guard.health == CAPTURE_HEALTH
+        assert guard.defiance == 0.0
+
+
+def test_pop11_fail_succession_falls_back_to_nearest_living_when_no_war_target():
+    sim = make_sim(seed=62, num_colonies=3, dynamic_population=True)
+    cid, other_cid = 1, 2
+    colony = sim.colonies[cid]
+    nearest = sim.colonies[other_cid]
+    assert nearest.is_alive()
+    _kill_maw(colony)
+    colony.pop_state = POP_SUCCESSION
+    colony.succession_until = sim.step_count
+    guard = SandKing(cid, colony.maw.position, UnitType.WORKER)
+    colony.units = [guard]
+    # no war_target set for cid -> must fall back to _disposition_nearest
+
+    sim._succession_tick()
+
+    assert colony.pop_state == POP_DORMANT
+    assert cid not in sim.pending_respawns
+    assert guard.colony_id != cid
+    captor = sim._colony_by_id(guard.colony_id)
+    assert captor is not None and captor.is_alive()
+    assert guard in captor.units
+    assert guard.health == CAPTURE_HEALTH
+    assert guard.defiance == 0.0
+
+
+def test_pop11_fail_succession_corpses_survivors_when_no_living_rival_exists():
+    sim = make_sim(seed=63, num_colonies=3, dynamic_population=True)
+    cid = 1
+    colony = sim.colonies[cid]
+    _kill_maw(colony)
+    colony.pop_state = POP_SUCCESSION
+    colony.succession_until = sim.step_count
+    guard = SandKing(cid, colony.maw.position, UnitType.WORKER)
+    colony.units = [guard]
+    # extinguish every other colony so no living rival exists to subjugate to
+    for other in sim.colonies:
+        if other.colony_id == cid:
+            continue
+        other.maw.alive = False
+        other.pop_state = POP_DORMANT
+
+    sim._succession_tick()
+
+    assert colony.pop_state == POP_DORMANT
+    assert cid not in sim.pending_respawns
+    assert guard not in colony.units
+    for other in sim.colonies:
+        if other.colony_id != cid:
+            assert guard not in other.units
+
+
+# ============================================================================
+# POP-12: death-loop-skip regression — a colony mid-succession-window must
+# NOT be re-processed by the ordinary death cascade (corpse + pending_respawns)
+# on every subsequent step; _check_maw_deaths must keep skipping it until the
+# window resolves. Battery: check across several consecutive steps and with
+# a second, unrelated dead colony present to prove only the succession slot
+# is skipped, not maw-death handling generally.
+# ============================================================================
+
+def test_pop12_succession_window_is_skipped_by_ordinary_death_cascade():
+    sim = make_sim(seed=71, num_colonies=3, dynamic_population=True)
+    cid = 1
+    colony = sim.colonies[cid]
+    _kill_maw(colony)
+    colony.pop_state = POP_SUCCESSION
+    colony.succession_until = sim.step_count + SUCCESSION_WINDOW  # window still open
+    aspirant = SandKing(cid, colony.maw.position, UnitType.SOLDIER)
+    aspirant.is_aspirant = True
+    colony.units = [aspirant]
+
+    for step in range(3):
+        sim.step_count += 1
+        sim._check_maw_deaths()
+        assert colony.pop_state == POP_SUCCESSION, (
+            f"step {step}: succession window was clobbered by the ordinary death cascade"
+        )
+        assert cid not in sim.pending_respawns
+        assert aspirant in colony.units, f"step {step}: aspirant was corpsed by the death cascade"

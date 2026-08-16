@@ -621,7 +621,7 @@ Clause **DPA-1 is FIRST and gating (neutral ⇒ identity).**
 
 ## Status / Reconciliation
 
-- **Drafted 2026-07-11. Spec-first: implementation pending.** Ports the external
+- **Drafted 2026-07-11. Implemented.** Ports the external
   Sandkings keeper-treatment → disposition layer (favoritism / confidence /
   agitation), adapted and reconciled with the terrarium's existing keeper (K),
   faces (F), awareness (AW), and bargain (BG) systems.

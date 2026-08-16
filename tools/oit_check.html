@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DB16 Revision 6 — single-peel depth-invariance check (Tier 2, real GPU)</title>
+<style>
+  body{background:#111;color:#eee;font:14px/1.5 monospace;padding:20px}
+  table{border-collapse:collapse;margin-top:12px}
+  td,th{border:1px solid #444;padding:6px 12px;text-align:left}
+  .pass{color:#7f7}
+  .fail{color:#f77;font-weight:bold}
+  #canvasWrap{margin-top:12px}
+  canvas{border:1px solid #444}
+</style>
+</head>
+<body>
+<p style="background:#411;border:1px solid #a55;padding:10px;color:#fbb">
+<b>RESULT ON RECORD (2026-07-26): FAILED.</b> N=1 matched the hand-computed expected value exactly;
+N=2/4/8/16 all showed progressive darkening — the exact defect this technique exists to eliminate.
+Root cause (confirmed via follow-up isolation experiments, not this file alone): the vendored
+three.js r128 build does not respect <code>depthTest</code> for <code>transparent:true</code>
+materials across separate <code>render()</code> calls the way this technique requires. See
+SPEC_DASHBOARD.md DB16 Revision 6/7 for the full isolation-test log. The render code
+(<code>isoRenderCutaway</code>) was reverted from <code>sim/dashboard.py</code> — this harness is
+kept only as a reusable regression check for a FUTURE attempt (e.g. a custom-shader,
+render-to-texture rewrite that avoids native transparent-material GL blending entirely).
+</p>
+<h2>DB16 Revision 6 — single-peel depth-invariance check</h2>
+<p>Five columns of 1, 2, 4, 8, and 16 <b>identical, coplanar, stacked</b> translucent quads
+(same color, same alpha, same world footprint, different heights) are rendered over the SAME
+opaque sky background, using the single-layer-depth-peel technique this session attempted for
+<code>isoRenderCutaway()</code> in <code>sim/dashboard.py</code> (depth-only prepass to find
+the nearest surface, then a shade pass that draws only that one surface) — since reverted. If a
+future attempt makes every column read the <b>same pixel color</b> regardless of stack depth, that
+is the literal, mechanically-checkable form of "doesn't get darker the more you look through it."
+This file must be served over http(s) (<code>file://</code> is blocked by most browsers'
+module/script loading) — e.g. <code>python -m http.server</code> from the repo root, then open
+<code>/tools/oit_check.html</code>.</p>
+<div id="result">Running…</div>
+<div id="canvasWrap"></div>
+<script src="../sim/assets/three.min.js"></script>
+<script>
+(function(){
+  const resultEl = document.getElementById('result');
+  if (typeof THREE === 'undefined') {
+    resultEl.innerHTML = '<span class="fail">FAIL — could not load three.js from ../sim/assets/three.min.js. '
+      + 'Run this file from its own location (tools/oit_check.html) relative to the repo root.</span>';
+    return;
+  }
+
+  const STACKS = [1, 2, 4, 8, 16];
+  const COLOR = new THREE.Color(0x83b06c);   // arbitrary mid-tone; the point is it must read IDENTICALLY across columns
+  const ALPHA = 0.4;
+  const SKY = new THREE.Color(0x38506e);
+  const W = STACKS.length * 120, H = 200;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+  renderer.setSize(W, H);
+  document.getElementById('canvasWrap').appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.background = SKY;
+  const camera = new THREE.OrthographicCamera(-STACKS.length * 60, STACKS.length * 60, H / 2, -H / 2, 0.1, 100);
+  camera.position.set(0, 0, 50);
+  camera.lookAt(0, 0, 0);
+
+  const geom = new THREE.PlaneGeometry(80, 80);
+  const fillMat = new THREE.MeshBasicMaterial({ color: COLOR, transparent: true, opacity: ALPHA,
+    depthWrite: false, side: THREE.DoubleSide });
+  const depthOnlyMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true, depthTest: true,
+    transparent: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+
+  const columnMeshes = [];   // one array of meshes per column, stacked along +z toward the camera
+  STACKS.forEach(function (n, colIdx) {
+    const x = (colIdx - (STACKS.length - 1) / 2) * 120;
+    const meshes = [];
+    for (let i = 0; i < n; i++) {
+      const m = new THREE.Mesh(geom, fillMat);
+      m.position.set(x, 0, i * 2);   // spaced 2 units apart in depth -- well inside the far/near clip range
+      scene.add(m);
+      meshes.push(m);
+    }
+    columnMeshes.push(meshes);
+  });
+
+  // The exact isoRenderCutaway() sequence, adapted to this single-group test scene: hide every
+  // quad first (matching the real function's visibility-isolation step -- otherwise "pass 0"
+  // isn't background-only, it's "everything with default materials," which reintroduces the
+  // exact un-peeled accumulation this technique exists to remove), paint the background, then
+  // reveal the quads for the depth-only prepass + shade pair.
+  const allMeshes = columnMeshes.reduce(function (a, b) { return a.concat(b); }, []);
+  function renderSinglePeel() {
+    allMeshes.forEach(function (m) { m.visible = false; });
+    renderer.autoClear = true;
+    scene.overrideMaterial = null;
+    renderer.render(scene, camera);        // pass 0: background ONLY -- nothing else is visible
+    renderer.autoClear = false;
+    allMeshes.forEach(function (m) { m.visible = true; });
+    renderer.clearDepth();
+    scene.overrideMaterial = depthOnlyMat;
+    renderer.render(scene, camera);        // prepass: depth = nearest quad, every column
+    scene.overrideMaterial = null;
+    renderer.render(scene, camera);        // shade: exactly one blend per pixel, every column
+    renderer.autoClear = true;
+  }
+
+  renderSinglePeel();
+
+  const gl = renderer.getContext();
+  const pixel = new Uint8Array(4);
+  const dpr = renderer.getPixelRatio();
+  const results = STACKS.map(function (n, colIdx) {
+    const x = (colIdx - (STACKS.length - 1) / 2) * 120;
+    // project the column's world x=x,y=0 center to screen space
+    const ndc = new THREE.Vector3(x, 0, 0).project(camera);
+    const px = Math.round((ndc.x * 0.5 + 0.5) * W * dpr);
+    const py = Math.round((1 - (ndc.y * 0.5 + 0.5)) * H * dpr);
+    gl.readPixels(px, H * dpr - py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    return { n: n, rgb: [pixel[0], pixel[1], pixel[2]] };
+  });
+
+  const ref = results[0].rgb;
+  const TOLERANCE = 1;   // +/-1/255, allowing for rounding
+  let allPass = true;
+  let html = '<table><tr><th>stack depth</th><th>RGB</th><th>vs N=1</th></tr>';
+  results.forEach(function (r) {
+    const diff = Math.max(Math.abs(r.rgb[0] - ref[0]), Math.abs(r.rgb[1] - ref[1]), Math.abs(r.rgb[2] - ref[2]));
+    const pass = diff <= TOLERANCE;
+    if (!pass) allPass = false;
+    html += '<tr><td>N=' + r.n + '</td><td>rgb(' + r.rgb.join(',') + ')</td><td class="'
+      + (pass ? 'pass">PASS' : 'fail">FAIL (diff ' + diff + '/255)') + '</td></tr>';
+  });
+  html += '</table>';
+  html += '<p style="margin-top:16px">' + (allPass
+    ? '<span class="pass">ALL COLUMNS MATCH — the single-peel technique is depth-invariant on this GPU/driver. Safe to rely on.</span>'
+    : '<span class="fail">MISMATCH — do NOT ship isoRenderCutaway as-is. Report the table above.</span>') + '</p>';
+  resultEl.innerHTML = html;
+})();
+</script>
+</body>
+</html>

@@ -79,11 +79,11 @@ score = clip(
 ## 🎮 Usage
 
 ```bash
-# Enable neural mode
-python sandkings.py --steps 300 --use-neural
+# Neural mode is the BASELINE (on by default when PyTorch is present)
+python sandkings.py --steps 300
 
 # Compare with rule-based
-python sandkings.py --steps 300  # No flag = rules
+python sandkings.py --steps 300 --no-neural  # flag = rules
 ```
 
 ## 📁 Files
@@ -119,11 +119,11 @@ python sandkings.py --steps 300  # No flag = rules
 ## 🧪 Testing
 
 ```bash
-# Quick test (50 steps, 3 colonies)
-python sandkings.py --steps 50 --num-colonies 3 --use-neural
+# Quick test (50 steps, 3 colonies) — neural is the baseline, no flag needed
+python sandkings.py --steps 50 --num-colonies 3
 
 # Full evolution (300 steps)
-python sandkings.py --steps 300 --num-colonies 5 --use-neural
+python sandkings.py --steps 300 --num-colonies 5
 ```
 
 **Expected output:**

@@ -19,8 +19,10 @@ Purity: all sim reads are pure (float reads + numpy sums); consumes NO RNG, muta
 the stepper thread is tolerable (narration only).
 """
 import json
+import random
+import re
 import urllib.request
-from typing import Any, Dict, List, Optional, TypedDict
+from typing import Any, Dict, List, Optional, Tuple, TypedDict
 
 POINT_MODEL = "qwen3.5-oc:0.8b"      # weak/fast model for the role point-tasks
 ROLLUP_MODEL = "qwen3.5-oc:4b"       # strong model for the chronicler roll-up (matches the current saga model)
@@ -128,10 +130,12 @@ class SagaState(TypedDict, total=False):
     standings: Dict[int, Dict[str, Any]]
     thoughts: str
     prev_saga: str
+    prev_digest_bits: Dict[int, tuple]
     maw_text: str
     manager_text: str
     herald_text: str
     saga: str
+    digest_bits: Dict[int, tuple]
 
 
 _STYLE = ("Plain and hard, like a war dispatch — NOT fantasy prose. One sentence, under 16 words. "
@@ -176,7 +180,14 @@ def _herald_node(state: SagaState) -> Dict[str, Any]:
     return {"herald_text": _ollama(state["host"], state["pmodel"], p, 60, temperature=0.5)}
 
 
-_BANNED = ("sealed", "glass", "tank", "cage", "trapped", "suffocating", "the void", "beyond glass")
+_BANNED = ("sealed", "glass", "tank", "cage", "trapped", "suffocating", "the void", "beyond glass",
+           "metaphorical", "metaphorically")
+# Filler-clause CLASS ban, not single words: empty hedge-negation transitions ("without hesitation or
+# metaphorical delay", "without further ado") that read as the model narrating its OWN prose choices
+# instead of the tank's events — a distinct word-salad failure mode from adjective-stacked metaphor.
+_FILLER_CLAUSE_RE = re.compile(
+    r"\s*\bwithout\s+(?:any\s+)?(?:hesitation|delay|pause|further\s+\w+)"
+    r"(?:\s+(?:or|nor)\s+(?:\w+\s+)?(?:hesitation|delay|pause))?\b", re.IGNORECASE)
 
 
 def _name_colonies(text: str, cur: Dict[str, Any]) -> str:
@@ -191,46 +202,91 @@ def _name_colonies(text: str, cur: Dict[str, Any]) -> str:
 
 def _scrub(text: str, max_sentences: int = 6) -> str:
     """Belt-and-suspenders enforcement the model won't reliably self-apply (SH-quality):
-    (1) drop banned cliche phrases ('beyond glass' etc.), (2) drop 'percent', (3) HARD-CAP the sentence count
+    (1) drop banned cliche phrases ('beyond glass' etc.) and empty hedge-negation filler clauses
+    ('without hesitation or metaphorical delay'), (2) drop 'percent', (3) HARD-CAP the sentence count
     so a depth prompt can't run away into a word-salad tail — keep the strong front, drop the padding.
     (Colony-N -> house name is handled by _name_colonies on the events + the final text, NOT here.)"""
     if not text:
         return text
-    import re
     for w in _BANNED:
         text = re.sub(r"\s*\b" + re.escape(w) + r"\b", "", text, flags=re.IGNORECASE)
+    text = _FILLER_CLAUSE_RE.sub("", text)
     text = re.sub(r"\s*\bpercent\b", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s{2,}", " ", text).replace(" ,", ",").replace(" .", ".").strip()
     sents = re.split(r"(?<=[.!?])\s+", text)                     # keep only the first max_sentences
     return " ".join(sents[:max_sentences]).strip()
 
 
-def _digest(state: SagaState) -> str:
+_MOVE_WORDS = {
+    "rising": ("RISING", "on the rise", "gaining ground"),
+    "falling": ("FALLING", "losing ground", "in decline"),
+    "steady": ("holding", "steady", "unchanged in standing"),
+    "new": ("newly risen", "freshly arrived", "just reclaimed"),
+}
+_DRIVE_FRAMES = ("bent on {d}", "driven by {d}", "fixed on {d}")
+_FOOD_FRAMES = ("people {w}", "the granary leaves them {w}", "hunger has them {w}")
+_CRAFT_FRAMES = ("armed with {c}", "fighting with {c}", "wielding {c}")
+_MOOD_FRAMES = ("swarm {m}", "the hive runs {m}", "its pheromones read {m}")
+
+
+def _vary(pool: Tuple[str, ...], *seed_parts: Any) -> str:
+    """Deterministically pick one of several equivalent phrasings, seeded by (house, age, field) so the
+    SAME house/age/field always renders the same way (reproducible), but DIFFERENT houses or ages don't
+    all collapse onto the identical substring ('word-mapped signals' were fixed 1:1 strings before this,
+    which is part of why two different houses in the same qualitative bin read as verbatim-identical
+    prose). Uses a LOCAL random.Random seeded from a string (stable across PYTHONHASHSEED, unlike hash())
+    -- NEVER the global `random` module, per this file's own purity invariant ('consumes NO RNG')."""
+    if len(pool) == 1:
+        return pool[0]
+    seed = ":".join(str(p) for p in seed_parts)
+    return random.Random(seed).choice(pool)
+
+
+def _digest(state: SagaState) -> Tuple[str, Dict[int, tuple]]:
     """Structured per-house facts — the DEPTH material. Movement (rising/falling) + war pairing + drive +
     food state + craft edge + swarm mood, per living house, ranked. Qualitative (no numbers) so the chronicler
-    has concrete specifics to write from without literalizing figures."""
+    has concrete specifics to write from without literalizing figures.
+
+    DIFF-AWARE (not a snapshot): each house's underlying bit-tuple is compared against
+    `state['prev_digest_bits']` (the previous age's bits, threaded in by the caller). A house whose bits are
+    BYTE-IDENTICAL to last age renders a terse 'unchanged' line instead of the full bullet -- feeding the
+    chronicler the same full sentence twice in a row is exactly what produced verbatim-repeated prose across
+    ages. Returns (digest_text, bits_by_house_id) so the caller can persist `bits_by_house_id` as NEXT age's
+    `prev_digest_bits`."""
     st = state.get("standings") or {}
     cur = state.get("cur", {})
+    prev_bits = state.get("prev_digest_bits") or {}
+    age_key = cur.get("step", 0)
     houses = sorted(state["houses"], key=lambda h: st.get(h.get("id"), {}).get("rank", 1 << 30))
     lines = []
+    bits_by_id: Dict[int, tuple] = {}
     for h in houses:
-        m = st.get(h.get("id"), {})
-        move = {"rising": "RISING", "falling": "FALLING", "steady": "holding", "new": "newly risen"}.get(
-            m.get("label", "steady"), "holding")
+        hid = h.get("id")
+        m = st.get(hid, {})
+        move_label = m.get("label", "steady")
         will = h.get("will") or {}
         mood = (h.get("mood") or {}).get("mood")
-        war = (f"at war with {_house_of(cur, h.get('war_target'))}" if h.get("at_war") else "at peace")
+        war_target = h.get("war_target") if h.get("at_war") else None
         craft = h["techs"][0] if h.get("techs") else "only spears"
-        bits = [move, war]
+        bits = (move_label, war_target, will.get("drive"), will.get("food_word"), craft, mood)
+        bits_by_id[hid] = bits
+        war = (f"at war with {_house_of(cur, war_target)}" if war_target is not None else "at peace")
+        if prev_bits.get(hid) == bits:
+            # unchanged since last age -- terse line, no restated prose (keeps only war/peace, the one
+            # fact most likely to still matter even when nothing else moved)
+            lines.append(f"- {h['house']}: unchanged — {war}.")
+            continue
+        move = _vary(_MOVE_WORDS.get(move_label, _MOVE_WORDS["steady"]), hid, age_key, "move")
+        parts = [move, war]
         if will.get("drive"):
-            bits.append(f"bent on {will['drive']}")
+            parts.append(_vary(_DRIVE_FRAMES, hid, age_key, "drive").format(d=will["drive"]))
         if will.get("food_word"):
-            bits.append(f"people {will['food_word']}")
-        bits.append(f"armed with {craft}")
+            parts.append(_vary(_FOOD_FRAMES, hid, age_key, "food").format(w=will["food_word"]))
+        parts.append(_vary(_CRAFT_FRAMES, hid, age_key, "craft").format(c=craft))
         if mood:
-            bits.append(f"swarm {mood}")
-        lines.append(f"- {h['house']}: " + "; ".join(bits) + ".")
-    return "\n".join(lines)
+            parts.append(_vary(_MOOD_FRAMES, hid, age_key, "mood").format(m=mood))
+        lines.append(f"- {h['house']}: " + "; ".join(parts) + ".")
+    return "\n".join(lines), bits_by_id
 
 
 def _chronicler_node(state: SagaState) -> Dict[str, Any]:
@@ -244,6 +300,7 @@ def _chronicler_node(state: SagaState) -> Dict[str, Any]:
     prev = (state.get("prev_saga") or "").strip()
     cont = (f"THE PREVIOUS AGE (do NOT restate it — write what has CHANGED since, and carry the threads "
             f"forward):\n{prev}\n\n" if prev else "")
+    digest_text, digest_bits = _digest(state)
     prompt = (
         "You are the chronicler of an ongoing war between insectoid ant-hive kingdoms — kings, catapults, "
         "tunnels, granaries, priests who read the keeper's signs. Write the NEXT age of the chronicle.\n\n"
@@ -258,14 +315,18 @@ def _chronicler_node(state: SagaState) -> Dict[str, Any]:
         "- Use house NAMES exactly as written; NEVER 'Colony 1' or any number/percentage.\n"
         "- No adjective stacking, no purple metaphors, no lists. Never the words: glass, sealed, tank, cage, "
         "trapped, suffocating, void.\n"
+        "- No empty filler transitions narrating your OWN prose choices — never write 'without hesitation', "
+        "'without further ado', 'without metaphorical delay', or any variant. State the action; do not comment "
+        "on how you are stating it.\n"
         "- Use ONLY the facts below. Do not invent events.\n\n"
         f"{cont}"
-        f"THE HOUSES NOW (rank order):\n{_digest(state)}\n\n"
+        f"THE HOUSES NOW (rank order):\n{digest_text}\n\n"
         f"{state.get('board', '')}"
         f"WHAT HAPPENED THIS AGE: {'; '.join(state.get('events') or []) or 'an uneasy lull, no blood spilled'}.\n"
         f"THE HOUSES' OWN VOICES (for colour, quote sparingly):\n{voices}\n")
     raw = _ollama(state["host"], state["rmodel"], prompt, 150, temperature=0.55)
-    return {"saga": _scrub(_name_colonies(raw, state.get("cur", {})))}   # name any 'Colony N' the model still writes
+    return {"saga": _scrub(_name_colonies(raw, state.get("cur", {}))),   # name any 'Colony N' the model still writes
+            "digest_bits": digest_bits}
 
 
 def _build_graph(StateGraph, START, END):
@@ -285,18 +346,24 @@ def _build_graph(StateGraph, START, END):
 def build_saga(sim, prev: Dict[str, Any], cur: Dict[str, Any], events: List[str],
                standings: Optional[Dict[int, Dict[str, Any]]] = None, thoughts: str = "",
                host: str = DEFAULT_HOST, point_model: str = POINT_MODEL,
-               rollup_model: str = ROLLUP_MODEL, prev_saga: str = "") -> Optional[str]:
-    """Run the role-agent saga graph; return the saga text, or None on ANY failure (SH1 fail-soft) so the caller
-    falls back to the single-call saga. `prev_saga` (the last age's chronicle) threads continuity so ages read as
-    one connected story. Pure reads of sim; consumes no RNG."""
+               rollup_model: str = ROLLUP_MODEL, prev_saga: str = "",
+               prev_digest_bits: Optional[Dict[int, tuple]] = None
+               ) -> Tuple[Optional[str], Dict[int, tuple]]:
+    """Run the role-agent saga graph; return `(saga_text, digest_bits)`, or `(None, {})` on ANY failure (SH1
+    fail-soft) so the caller falls back to the single-call saga. `prev_saga` (the last age's chronicle) threads
+    prose continuity; `prev_digest_bits` (the last age's per-house digest bit-tuples, as returned by THIS
+    function) threads FACT continuity — a house whose bits are unchanged renders a terse line instead of the
+    same full sentence twice, which is what caused verbatim repeats across ages. Callers should persist the
+    returned `digest_bits` and pass it back in as `prev_digest_bits` next call. Pure reads of sim; consumes no
+    RNG (bits are plain data, no randomness)."""
     try:
         from langgraph.graph import StateGraph, START, END
     except Exception:
-        return None
+        return None, {}
     try:
         houses = _gather(sim, cur)
         if not houses:
-            return None
+            return None, {}
         board = ""
         if standings:
             try:
@@ -311,8 +378,9 @@ def build_saga(sim, prev: Dict[str, Any], cur: Dict[str, Any], events: List[str]
         out = app.invoke({"host": host, "pmodel": point_model, "rmodel": rollup_model,
                           "houses": houses, "cur": cur, "events": clean_events,
                           "board": board, "standings": standings or {}, "thoughts": thoughts,
-                          "prev_saga": prev_saga or ""})
+                          "prev_saga": prev_saga or "", "prev_digest_bits": prev_digest_bits or {}})
         saga = (out or {}).get("saga") or None
-        return saga.strip() if saga else None
+        bits = (out or {}).get("digest_bits") or {}
+        return (saga.strip() if saga else None), bits
     except Exception:
-        return None
+        return None, {}

@@ -12,19 +12,97 @@ game. The fiction is George R.R. Martin's **"Sandkings"** novella; the lineage (
 NetHack, The Sims, SimCity, Factorio, Neopets, Game of Thrones, Sutton & Barto, Axelrod/Ostrom, …) is
 mapped mechanic-by-mechanic in [INSPIRATIONS.md](INSPIRATIONS.md).
 
-Everything below is **baseline-ON** — a fresh run boots the full living system. The subsystems are
-non-optional by design; there is no `--no-<feature>` opt-out for each one. The regression battery
-isolates a controlled world by holding the module-level feature gates at their default (`run_tests.py`
-sets them directly), not through the CLI. The only runtime feature toggles are `--no-neural` (rule-based
-minds, for hosts without PyTorch) and `--no-web` (detach the web console); the political economy is
-opt-**in** via `--subjugation` / `--bargain`.
-
 ![The live terrarium — glyph view with the HUD](docs/img/terrarium.png)
 
 *A live tank: four houses tunnel and war around the oasis pond (fish darting, `<o>`); the sky beyond the
 glass burns with signs the maws are learning to read (`∞`), a siege tower (`⊓`) rolls on a rival maw, a
 poison cloud (`§`) drifts, and a gold-marked soothsayer (`Ω`) walks among the swarm. Press `R` for the
 [sprite-tile look](docs/img/terrarium_tiles.png).*
+
+---
+
+## Six lenses on the tank
+
+Sand Kings is one simulation wearing six hats at once. None of these is flavour text — each is a
+mechanic, and the spec that owns it is named. If you read nothing else, read this.
+
+**1 · The ant farm, and the boy with the magnifying glass.** The base metaphor is literal: a glass
+tank in a garage, colonies ruled by a stationary **maw**, and *you* — the keeper — are less a player
+than a weather system with a personality. [`SPEC_KEEPER`](docs/specs/SPEC_KEEPER.md) gives you hands.
+Scatter food. Open a drought. Release things into the tank: crickets (food with legs), ants (a raiding
+column that steals your surface food), and the **cat** — 400 hp, keeper-only, never in the random
+rolls. *"Something enormous pads across the sand..."* The cruelty is specified: food grace is
+deliberately **local**, so you can play favourites, starve one house beside a fed one, and watch what
+that does to the politics.
+
+**2 · The Truman Show — theology bootstrapped from meteorology.** A colony that has never escaped the
+tank *cannot have opinions about you*. It can only have opinions about weather.
+[`SPEC_AWARENESS`](docs/specs/SPEC_AWARENESS.md) freezes all keeper-directed feeling behind one flag:
+pre-breach, a colony carves ☀ bounty / ☁ lean / ☈ dread — moods about unexplained forces. There is no
+god yet, only fortune. The one true breakout is not brute force; it takes **terminal mastery**, sixteen
+commands typed into a Raspberry Pi past the glass. At that instant two things fire together:
+**revelation** — it now knows a Being exists, and its opening stance toward you is *seeded from how you
+treated it back when you were merely weather* (well-fed → grateful, starved → resentful; the carvings
+switch from weather to faces, ♥ devout / ◦ wary / ☠ hateful) — and **ascension**
+([`SPEC_ENLIGHTENMENT`](docs/specs/SPEC_ENLIGHTENMENT.md)), a bounded ≈×5 lift of its brain *ceiling*.
+Earned climb, not instant grant: evolution must still mutate its way up to the new roof. Your
+reputation with your creations was accruing silently the entire time they didn't know you existed.
+
+**3 · The company town — force leaks, wages scale.**
+[`SPEC_BARGAIN`](docs/specs/SPEC_BARGAIN.md) is a labour-economics paper in costume. For every colony
+pair the stronger asks one question — what is the most value I can extract from you? — and computes
+three expected values: **annihilate**, **subjugate** (enslave at a zero wage), **wage/trade** (peace,
+hire, license, trade). It takes the max. The spec is emphatic that the answer must be *emergent*: "that
+efficiency gap lives in the cost constants, not in an `if prefer_wages` branch." And the economics are
+real. Force keeps the whole product but only the fraction that survives defiance, minus enforcement and
+war attrition; wages keep a slice — but keep it *reliably, at zero enforcement cost, in peacetime*. So
+trade wins on arithmetic, never on an authorial thumb. Grudges narrow the bargaining range back toward
+violence by collapsing the wage payoff. (Modules: `SPEC_LABOR` → `SPEC_SUBJUGATION` → `SPEC_WAGES` →
+`SPEC_BARGAIN`.)
+
+**4 · The chronicle — history is a product, and houses die badly.**
+[`SPEC_MADNESS`](docs/specs/SPEC_MADNESS.md) and [`SPEC_DYNASTIES`](docs/specs/SPEC_DYNASTIES.md) treat
+lineage as first-class output. Houses hold names, earned epithets, grudges. A house can end two ways:
+honourably, eaten by a rival — or by **madness**, an accumulator fed by agitation and neglect. Go mad
+and your earned epithet is overwritten with *"the Mad"*, your bloodline does **not** continue as a cadet
+branch, and your name is kept forever as a gravestone. Survivors who watched it happen carry a permanent
+dread of the keeper. Meanwhile [`SPEC_SENTIENCE`](docs/specs/SPEC_SENTIENCE.md) measures genetic
+distance between houses; past a threshold they can no longer interbreed, and the log reads *"House X and
+House Y have grown too strange to mingle."* The world writes its own Silmarillion as a side effect of
+running.
+
+**5 · Two clocks — Darwin outside, the schoolroom inside.** The learning is honestly two-layered and the
+specs never blur them. Across generations a genetic algorithm mutates and mates genomes — even the
+*wiring diagram* evolves ([`SPEC_NEAT`](docs/specs/SPEC_NEAT.md)). Within a single lifetime a
+reinforcement learner adapts. The bridge between them is the payoff: an evolved `plasticity` gene sets
+*how fast the individual learns*, so selection acts on learning ability itself — the Baldwin effect made
+explicit. And in the Chill, colonies **dream**: replaying remembered experience at zero food cost, and
+entering spring measurably smarter.
+
+**6 · The snake eating its tail — the tank reads its own documentation.** An awakened colony can
+*read*. [`SPEC_CODEX`](docs/specs/SPEC_CODEX.md) embeds a corpus of curated survival lore — Dwarf
+Fortress digging, Minecraft shelter, Axelrod on cooperation — **plus this repository's own `SPEC_*.md`
+files, loaded read-only**. The sandkings study the documentation of their own universe in order to play
+it better, and because cooperation is the most-repeated lesson in that corpus, a colony that reads
+widely drifts cooperative *on its own*. [`SPEC_TONGUE`](docs/specs/SPEC_TONGUE.md) closes the loop:
+language is learned by masked-token prediction over the same shared space, so your words to a colony
+literally reduce its uncertainty about the world.
+
+### The seventh lens: the placebo arm
+
+One engineering convention runs through all 77 specs. **Every subsystem sits behind a module-level gate
+that defaults to inert**, and the acceptance test is that with the gate off the entire regression
+battery is *byte-identical* to before the feature existed. `SPEC_BARGAIN` calls this its "TOP
+INVARIANT" and verifies it with an RNG-counting spy — the feature may not so much as consume a random
+number while disabled. It is the placebo arm of a drug trial applied to game features: before you may
+claim your subsystem does anything, you must prove that at zero dose it does *nothing*.
+
+That is why everything here is **baseline-ON** — a fresh run boots the full living system. The
+subsystems are non-optional by design; there is no `--no-<feature>` opt-out for each one. The regression
+battery isolates a controlled world by holding those module-level gates at their default (`run_tests.py`
+sets them directly), not through the CLI. The only runtime feature toggles are `--no-neural` (rule-based
+minds, for hosts without PyTorch) and `--no-web` (detach the web console); the political economy is
+opt-**in** via `--subjugation` / `--bargain`.
 
 ---
 

@@ -1,6 +1,6 @@
 # SPEC — Repression & Resistance: the two-sided tribute order
 
-Status: IN PROGRESS (Repression & Resistance arc, Phase 5). Baseline-ON, opt-out `--no-repression`. Amends
+Status: IMPLEMENTED (Repression & Resistance arc, Phase 5). Baseline-ON, non-optional (no disable flag). Amends
 SPEC_SUZERAIN §SZ4 (revolt is now the tail of a two-sided loop, not a lone grudge counter). Depends on Phase 4
 (the suzerain order must exist for repression/resistance to act on it).
 

@@ -1,6 +1,6 @@
 # Spec: The Machine Age (wreck, microcontroller VM, devices, tinkerer)
 
-STATUS: **DRAFT — Round 3, implements after SPEC_POLITICS.** Owns shared
+STATUS: **IMPLEMENTED (Round 3), after SPEC_POLITICS.** Owns shared
 T-numbers **T28–T40**. Governs: `machines.py` (new), wreck terrain stage,
 step phase 3f, worker AI v3, viewer R28 (see SPEC_LIVE_VIEW R25-R31 ledger), anchors M12 (`machine`, `radiation`; renumbered from a drafted "M11" that collided with the politics anchors).
 User-approved additions beyond the base design: **T39 LIBRARY CARTRIDGES**

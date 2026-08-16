@@ -1,4 +1,10 @@
-"""L1 (SPEC_LONGEVITY_FITNESS) — does the ANTENNA add survival value? A headless A/B on spawn lifespan.
+"""Confirmatory full-game check (SPEC_LONGEVITY_FITNESS) — does the ANTENNA add survival value in the ACTUAL game?
+A headless A/B on spawn lifespan.
+
+DEMOTED per SPEC_LONGEVITY_FITNESS.md: this is NOT L1. L1 is `tools/mouse_antenna_lift.py`, the isolated
+mouse-model harness that is the actual debugging loop and falsifiability gate ([[mouse-model-testing]] — the full
+game is never the test loop). This file is the single LATER confirmatory check, run once AFTER the mouse verdict,
+to confirm the isolated lift shows up in the full game too.
 
 The keeper's test: measure a feature in terms of LIFT on survival (how long spawns actually live). This runs the game
 headless twice at the same seed/geometry — antenna OFF vs ON — and compares the living population's mean/median age

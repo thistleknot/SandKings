@@ -16,7 +16,7 @@ import io
 import os
 import threading
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -441,6 +441,145 @@ def build_voxels(sim: SandKingsSimulation, zmax: Optional[int] = None,
     }
 
 
+def _greedy_merge_2d(grid: np.ndarray) -> List[Tuple[int, int, int, int, int]]:
+    """Classic greedy-meshing rectangle merge: a 2D grid of face-type ids (0 = no face here)
+    collapses into axis-aligned rectangles of uniform type. Returns (u, v, uw, vh, type) quads
+    in grid coordinates. Pure Python double loop -- the world is small enough (tens of thousands
+    of cells) that this runs well under a second; if a future larger world makes this the
+    bottleneck, cache the result and only recompute when the solid/air layout actually changes
+    (a dirty flag), since the Blueprint/Cutaway mode is polled, not rendered every frame."""
+    U, V = grid.shape
+    visited = np.zeros((U, V), dtype=bool)
+    quads: List[Tuple[int, int, int, int, int]] = []
+    for u in range(U):
+        for v in range(V):
+            if visited[u, v] or grid[u, v] == 0:
+                continue
+            t = grid[u, v]
+            vh = 1
+            while v + vh < V and not visited[u, v + vh] and grid[u, v + vh] == t:
+                vh += 1
+            uw = 1
+            while u + uw < U:
+                seg_v = visited[u + uw, v:v + vh]
+                seg_t = grid[u + uw, v:v + vh]
+                if seg_t.shape[0] < vh or seg_v.any() or not np.all(seg_t == t):
+                    break
+                uw += 1
+            visited[u:u + uw, v:v + vh] = True
+            quads.append((int(u), int(v), int(uw), int(vh), int(t)))
+    return quads
+
+
+def build_voxel_mesh(sim: SandKingsSimulation, zmax: Optional[int] = None) -> Dict:
+    """SPEC_DASHBOARD DB16 (Blueprint/Cutaway mode): a greedy-meshed, 4-layer isometric mesh,
+    additive to (never replacing) DB13/DB14/DB15's /api/voxels shapes.
+
+    Three geometry layers (a 4th, entities, is unaffected and reuses /api/voxels' ents list):
+    - **ground_solid**: every exposed face of the solid mass EXCEPT the sky-facing cap (side
+      walls, undersides, and underground chamber ceilings) — the continuous earth/rock body,
+      merged into flat quads per face orientation so adjacent same-type voxels read as one
+      shaded surface instead of a grid of small tiles.
+    - **above_ground**: the sky-facing cap only (the topmost solid voxel of each column) — a
+      separate merged layer so the actual ground level reads distinctly from underground walls.
+    - **opening**: merged floor patches for underground/enclosed air cells resting on solid
+      (tunnel and chamber floors) — the carved-out cavity space, typed by the solid it rests on.
+
+    Each quad is `{layer, axis, sign, coord, u0, v0, uw, vh, ty}`: `axis` + `coord` place the
+    quad's flat plane (e.g. axis='z', coord=5 -> the horizontal plane at height 5); `u0,v0,uw,vh`
+    is the rectangle in the plane's two remaining axes (x,y for a z-plane; y,z for an x-plane;
+    x,z for a y-plane); `ty` is the voxel type the quad represents (for palette-color lookup on
+    the client, since this mode is flat-shaded, not textured)."""
+    world = sim.world
+    w, h, d = world.width, world.height, world.depth
+    zc = (d - 1) if zmax is None else int(max(0, min(d - 1, zmax)))
+    vox = world.voxels[:, :, :zc + 1]
+    air = vox == VoxelType.AIR.value
+    solid = (~air) & (vox != VoxelType.GLASS.value)
+
+    zar = np.arange(zc + 1)[None, None, :]
+    topz = np.where(solid, zar, -1).max(axis=2)          # (w,h) top solid z per column, -1 if none
+
+    quads: List[Dict] = []
+
+    def emit(layer, axis, sign, coord, u0, v0, uw, vh, ty):
+        quads.append({"layer": layer, "axis": axis, "sign": sign, "coord": int(coord),
+                      "u0": int(u0), "v0": int(v0), "uw": int(uw), "vh": int(vh), "ty": int(ty)})
+
+    # --- Z-direction faces (top/bottom) -----------------------------------------------------
+    for z in range(zc + 1):
+        layer_slice = vox[:, :, z]
+        solid_slice = solid[:, :, z]
+        above_air = air[:, :, z + 1] if z + 1 <= zc else np.ones((w, h), dtype=bool)
+        top_exposed = solid_slice & above_air
+        if top_exposed.any():
+            is_cap = top_exposed & (topz == z)                  # sky-facing -> above_ground
+            is_ceiling = top_exposed & ~is_cap                  # underground ceiling -> ground_solid
+            for mask, layer in ((is_cap, "above_ground"), (is_ceiling, "ground_solid")):
+                if not mask.any():
+                    continue
+                grid = np.where(mask, layer_slice, 0)
+                for (u0, v0, uw, vh, ty) in _greedy_merge_2d(grid):
+                    emit(layer, "z", "+", z + 1, u0, v0, uw, vh, ty)
+        below_air = air[:, :, z - 1] if z - 1 >= 0 else np.ones((w, h), dtype=bool)
+        bottom_exposed = solid_slice & below_air
+        if bottom_exposed.any():
+            grid = np.where(bottom_exposed, layer_slice, 0)
+            for (u0, v0, uw, vh, ty) in _greedy_merge_2d(grid):
+                emit("ground_solid", "z", "-", z, u0, v0, uw, vh, ty)
+
+    # --- X-direction faces (east/west walls) ------------------------------------------------
+    for x in range(w):
+        slab = vox[x, :, :]
+        solid_slab = solid[x, :, :]
+        east_air = air[x + 1, :, :] if x + 1 < w else np.ones((h, zc + 1), dtype=bool)
+        east_exposed = solid_slab & east_air
+        if east_exposed.any():
+            grid = np.where(east_exposed, slab, 0)
+            for (u0, v0, uw, vh, ty) in _greedy_merge_2d(grid):
+                emit("ground_solid", "x", "+", x + 1, u0, v0, uw, vh, ty)
+        west_air = air[x - 1, :, :] if x - 1 >= 0 else np.ones((h, zc + 1), dtype=bool)
+        west_exposed = solid_slab & west_air
+        if west_exposed.any():
+            grid = np.where(west_exposed, slab, 0)
+            for (u0, v0, uw, vh, ty) in _greedy_merge_2d(grid):
+                emit("ground_solid", "x", "-", x, u0, v0, uw, vh, ty)
+
+    # --- Y-direction faces (north/south walls) ----------------------------------------------
+    for y in range(h):
+        slab = vox[:, y, :]
+        solid_slab = solid[:, y, :]
+        north_air = air[:, y + 1, :] if y + 1 < h else np.ones((w, zc + 1), dtype=bool)
+        north_exposed = solid_slab & north_air
+        if north_exposed.any():
+            grid = np.where(north_exposed, slab, 0)
+            for (u0, v0, uw, vh, ty) in _greedy_merge_2d(grid):
+                emit("ground_solid", "y", "+", y + 1, u0, v0, uw, vh, ty)
+        south_air = air[:, y - 1, :] if y - 1 >= 0 else np.ones((w, zc + 1), dtype=bool)
+        south_exposed = solid_slab & south_air
+        if south_exposed.any():
+            grid = np.where(south_exposed, slab, 0)
+            for (u0, v0, uw, vh, ty) in _greedy_merge_2d(grid):
+                emit("ground_solid", "y", "-", y, u0, v0, uw, vh, ty)
+
+    # --- Underground openings: merged tunnel/chamber FLOOR patches --------------------------
+    # An air cell resting on solid, at or below its own column's surface height (excludes the
+    # open sky above bare terrain -- only genuinely enclosed/underground floors count).
+    for z in range(1, zc + 1):
+        floor_here = air[:, :, z] & solid[:, :, z - 1] & (z <= topz)
+        if floor_here.any():
+            grid = np.where(floor_here, vox[:, :, z - 1], 0)   # typed by the solid it rests on
+            for (u0, v0, uw, vh, ty) in _greedy_merge_2d(grid):
+                emit("opening", "z", "+", z, u0, v0, uw, vh, ty)
+
+    return {
+        "w": int(w), "h": int(h), "d": int(d), "zmax": int(zc),
+        "n": len(quads), "quads": quads,
+        "palette": {str(k): list(v) for k, v in _PALETTE.items()},
+        "water_ty": int(VoxelType.WATER.value),
+    }
+
+
 class TerrariumRunner:
     """DB2: owns the sim + a background stepping thread behind one lock.
 
@@ -519,6 +658,23 @@ def create_app(runner: TerrariumRunner):
     from pydantic import BaseModel
 
     app = FastAPI(title="The Keeper's Console")
+
+    # DB12: the live LLM saga — a CasterThread narrates each age into sim._llm_saga (fail-soft: if Ollama
+    # is down the feed just stays empty; the game is unaffected). Exposed via build_state -> the Saga tab.
+    # Started HERE (not dashboard.py's own __main__-only block) so `sandkings.py --live --web` — the
+    # entrypoint most players actually use, which reaches create_app() via live_view.run_live() — gets a
+    # live saga too. Gated on sim._llm_saga being absent so a second create_app() call (dashboard.py run
+    # standalone) never starts a duplicate thread.
+    if getattr(runner.sim, '_llm_saga', None) is None:
+        try:
+            from collections import deque as _deque
+            from saga_cast import CasterThread, DEFAULT_MODEL as _CASTER_MODEL
+            runner.sim._llm_saga = _deque(maxlen=12)
+            _caster = CasterThread(runner.sim, runner.sim._llm_saga, model=_CASTER_MODEL,
+                                   interval=25.0, lock=runner.lock)
+            _caster.start()
+        except Exception:
+            pass
 
     @app.middleware("http")
     async def _csp(request, call_next):  # DB1: no external resources
@@ -641,6 +797,12 @@ def create_app(runner: TerrariumRunner):
         # DB11/DB13/DB14/DB15: iso 3D data; zmax peels, surface=heightmap skin, volume=all solid voxels
         with runner.lock:
             return JSONResponse(build_voxels(runner.sim, zmax=zmax, surface=surface, volume=volume))
+
+    @app.get("/api/voxel_mesh")
+    def voxel_mesh(zmax: Optional[int] = None):
+        # DB16: greedy-meshed Blueprint/Cutaway mode -- additive, does not replace /api/voxels
+        with runner.lock:
+            return JSONResponse(build_voxel_mesh(runner.sim, zmax=zmax))
 
     @app.get("/api/three.js")
     def threejs():
@@ -964,6 +1126,11 @@ button.act.breach{border-color:var(--breach);color:var(--breach)}
 .tool:hover{border-color:var(--sand)}
 .tool.on{border-color:var(--gold);color:var(--gold);box-shadow:0 0 0 1px var(--gold) inset}
 .tool.danger.on{border-color:var(--wrath);color:var(--wrath);box-shadow:0 0 0 1px var(--wrath) inset}
+.tool.gold{border-color:var(--gold);color:var(--gold)}
+.tool.wrath{border-color:var(--wrath);color:var(--wrath)}
+#globalStrip{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:6px 14px;
+  border-bottom:1px solid var(--line);background:var(--panel)}
+#globalStrip .lab{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin-right:2px}
 #isoHud{position:absolute;z-index:5;left:14px;bottom:14px;font-size:11px;color:var(--dim);
   background:rgba(12,13,16,.72);padding:3px 10px;border-radius:6px;pointer-events:none}
 #isoLegend{position:absolute;z-index:5;right:14px;top:12px;font-size:11.5px;color:var(--ink);
@@ -976,11 +1143,21 @@ button.act.breach{border-color:var(--breach);color:var(--breach)}
   <h1>THE KEEPER'S CONSOLE <span class="sub">— a terrarium in a dark garage</span></h1>
   <div class="chips" id="chips"></div>
 </header>
+<div id="globalStrip">
+  <span class="lab">Keeper</span>
+  <button class="tool" id="pauseBtn" onclick="togglePause()">Pause</button>
+  <button class="tool" id="mirrorBtn" onclick="toggleMirror()">Mirror View</button>
+  <button class="tool" id="econBtn" onclick="toggleEconomy()">Economy: Off</button>
+  <button class="tool" id="droughtBtn" onclick="toggleDrought()">Withhold</button>
+  <button class="tool" onclick="panel('water',-0.1)">Water −</button>
+  <button class="tool" onclick="panel('water',0.1)">Water +</button>
+  <button class="tool" onclick="panel('sun',-2)">Sun −</button>
+  <button class="tool" onclick="panel('sun',2)">Sun +</button>
+</div>
 <div class="tabs">
   <button id="tabWorld" class="on" onclick="showTab('world')">Terrarium</button>
   <button id="tabIso" onclick="showTab('iso')">Isometric</button>
   <button id="tabSaga" onclick="showTab('saga')">Saga</button>
-  <button id="tabKeeper" onclick="showTab('keeper')">Keeper's Hand</button>
 </div>
 <div id="pageWorld" class="tabpage on">
 <main>
@@ -1011,56 +1188,6 @@ button.act.breach{border-color:var(--breach);color:var(--breach)}
 <div id="pageSaga" class="tabpage">
 <div class="saga"><h3>The Saga</h3><div id="saga"></div></div>
 </div>
-<div id="pageKeeper" class="tabpage">
-<div class="console"><div class="bar">
-  <div class="grp"><span class="lab">Gifts</span>
-    <button class="act" onclick="feed()">Feed</button>
-    <button class="act" onclick="seed()">Seeds</button>
-    <button class="act" onclick="water(false)">Rain</button>
-    <button class="act" onclick="release('cricket')">Crickets</button>
-    <button class="act" onclick="release('ant')">Ants</button>
-    <button class="act" onclick="release('small_spider')">Small Spider</button>
-    <button class="act" onclick="release('fly')">Flies</button>
-    <span class="lab" id="techGiftLab">Tech Gift</span>
-    <button class="act gold" id="giftAbacus" onclick="post('/api/keeper/gift?kind=abacus')">Abacus</button>
-    <button class="act gold" id="giftWatch" onclick="post('/api/keeper/gift?kind=watch')">Watch</button>
-    <button class="act gold" id="giftCalculator" onclick="post('/api/keeper/gift?kind=calculator')">Calculator</button>
-    <button class="act gold" id="giftPi" onclick="post('/api/keeper/gift?kind=pi')">Raspberry Pi</button></div>
-  <div class="grp"><span class="lab">Materials</span>
-    <button class="act" onclick="mat('toothpick')">Toothpick</button>
-    <button class="act" onclick="mat('string')">String</button>
-    <button class="act" onclick="mat('lincoln_log')">Lincoln Log</button>
-    <button class="act" onclick="mat('copper_pipe')">Copper Pipe</button>
-    <button class="act" onclick="mat('tacks')">Tacks</button></div>
-  <div class="grp"><span class="lab">Wrath</span>
-    <button class="act wrath" onclick="post('/api/keeper/ignite')">Firecracker</button>
-    <button class="act wrath" onclick="water(true)">Deluge</button>
-    <button class="act wrath" onclick="release('spider')">Big Spider</button>
-    <button class="act wrath" onclick="release('scorpion')">Scorpion</button>
-    <button class="act wrath" onclick="release('snake')">Snake</button>
-    <button class="act wrath" onclick="release('hornets')">Hornets</button>
-    <button class="act wrath" onclick="temp('heat')">Heat</button>
-    <button class="act wrath" onclick="temp('cold')">Cold</button>
-    <button class="act wrath" id="droughtBtn" onclick="toggleDrought()">Withhold</button>
-    <button class="act wrath" onclick="post('/api/keeper/cat')">The Cat</button></div>
-  <div class="grp"><span class="lab">Neutral</span>
-    <button class="act" onclick="release('squirrel')">Squirrel</button>
-    <button class="act" onclick="release('rabbit')">Rabbit</button>
-    <button class="act" onclick="release('mouse')">Mouse</button></div>
-  <div class="grp"><span class="lab">Breakthrough</span>
-    <button class="act breach" onclick="openDoor()">Open the Door</button></div>
-  <div class="grp"><span class="lab">Panel (behind the glass)</span>
-    <button class="act" onclick="panel('water',-0.1)">Water −</button>
-    <button class="act" onclick="panel('water',0.1)">Water +</button>
-    <button class="act" onclick="panel('sun',-2)">Sun −</button>
-    <button class="act" onclick="panel('sun',2)">Sun +</button></div>
-  <div class="grp"><span class="lab">Economy</span>
-    <button class="act" id="econBtn" onclick="toggleEconomy()">Economy: Off</button></div>
-  <div class="grp" style="margin-left:auto">
-    <button class="act" id="mirrorBtn" onclick="toggleMirror()">Mirror View</button>
-    <button class="act" id="pauseBtn" onclick="togglePause()">Pause</button></div>
-</div></div>
-</div>
 <div class="toast" id="toast"></div>
 </div>
 <script src="/api/three.js"></script>
@@ -1072,11 +1199,6 @@ async function post(url,body){
   const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
     body:body?JSON.stringify(body):null});
   if(r.ok){state=await r.json();render();flash('the hand moves');}return r;}
-function release(s){post('/api/keeper/release',{species:s});}
-function temp(d){post('/api/keeper/temp',{dir:d});}
-function water(big){post('/api/keeper/water',{big});}
-function seed(){post('/api/keeper/seed',{});}
-function mat(kind){post('/api/keeper/material',{kind});}
 function openDoor(){if(selected==null){flash('select a house first');return;}post('/api/keeper/opendoor',{colony_id:selected});}
 function panel(which,delta){if(!state)return;
   const cur=which==='water'?state.water_target:state.sun_hours;
@@ -1095,7 +1217,6 @@ async function converse(id,inp){const box=document.getElementById(inp);
     if(d.understood){replies[id]=d.reply;flash('it answers: '+d.reply);}
     else{flash('the words fall as noise');}render();}
   if(box)box.value='';}
-function feed(){if(state)post('/api/keeper/food',{x:state.world[0]>>1,y:state.world[1]>>1});}
 let mirror=false, mirrorTimer=null, mirrorWarned=false;
 function toggleMirror(){
   mirror=!mirror;mirrorWarned=false;
@@ -1118,26 +1239,23 @@ function render(){
   document.getElementById('econBtn').textContent=(state.economy_on?'Economy: On':'Economy: Off');
   const _given = (state.keeper&&state.keeper.gifts_given)||[];
   const _ladder = ['abacus','watch','calculator','pi'];
-  const _ids = {abacus:'giftAbacus',watch:'giftWatch',calculator:'giftCalculator',pi:'giftPi'};
+  const _ids = {abacus:'gift_abacus',watch:'gift_watch',calculator:'gift_calculator',pi:'gift_pi'};
   const _unlock = {abacus:1,watch:3,calculator:7,pi:15};
+  const _names = {abacus:'Abacus',watch:'Watch',calculator:'Calculator',pi:'Raspberry Pi'};
   _ladder.forEach(function(k){
-    const b = document.getElementById(_ids[k]); if(!b) return;
+    // the tool now lives on BOTH the 2D palette (dataset.id) and the Iso drop palette
+    // (dataset.key='drop:'+id) -- gate every instance the same way.
+    const els=document.querySelectorAll('[data-id="'+_ids[k]+'"], [data-key="drop:'+_ids[k]+'"]');
+    if(!els.length)return;
     const claimed = _given.indexOf(k)>=0;
     const locked = (state.year||0) < _unlock[k];
-    b.disabled = claimed;
-    b.title = claimed ? 'already given' : (locked ? ('unlocks year '+_unlock[k]) : 'available');
-    b.style.opacity = (claimed||locked) ? 0.5 : 1.0;
+    els.forEach(function(b){
+      b.disabled = claimed;
+      b.title = claimed ? _names[k]+': already given'
+        : (locked ? (_names[k]+': unlocks year '+_unlock[k]) : (_names[k]+': available'));
+      b.style.opacity = (claimed||locked) ? 0.5 : 1.0;
+    });
   });
-  // label the NEXT gift (first ungiven rung), with its unlock year / readiness
-  const _names = {abacus:'Abacus',watch:'Watch',calculator:'Calculator',pi:'Raspberry Pi'};
-  const _next = _ladder.find(function(k){ return _given.indexOf(k)<0; });
-  const _giftLab = document.getElementById('techGiftLab');
-  if(_giftLab){
-    _giftLab.textContent = _next
-      ? ('Tech Gift → '+_names[_next]+((state.year||0)<_unlock[_next]
-          ? (' (yr '+_unlock[_next]+')') : ' (ready)'))
-      : 'Tech Gift · all given';
-  }
   const c=document.getElementById('chips');
   c.innerHTML=`<span class="chip"><b>Year ${state.year}</b> · ${state.season}</span>`+
     `<span class="chip">dole <b>${state.dole_pct}%</b></span>`+
@@ -1189,7 +1307,8 @@ function render(){
       if(replies[col.id])inner+=`<div class="says">House ${col.house}: "${replies[col.id]}"</div>`;}
     else if(selected===col.id&&!col.breached&&col.alive){
       inner+=`<div class="speak"><input id="say${col.id}" placeholder="(House ${col.house} is not yet awakened)" onkeydown="if(event.key==='Enter')converse(${col.id},'say${col.id}')">`+
-        `<button onclick="converse(${col.id},'say${col.id}')">Say</button></div>`;}
+        `<button onclick="converse(${col.id},'say${col.id}')">Say</button></div>`+
+        `<button class="tool wrath" style="margin-top:4px" onclick="openDoor()">Open the Door</button>`;}
     d.innerHTML=inner;rail.appendChild(d);});
   if(_focus){                          // restore the chat input the rebuild just replaced
     const _r=document.getElementById(_focus.id);
@@ -1240,7 +1359,7 @@ function render(){
 }
 // ---- tabs ----
 function showTab(which){
-  ['world','iso','saga','keeper'].forEach(function(t){
+  ['world','iso','saga'].forEach(function(t){
     document.getElementById('page'+t.charAt(0).toUpperCase()+t.slice(1)).classList.toggle('on',t===which);
     document.getElementById('tab'+t.charAt(0).toUpperCase()+t.slice(1)).classList.toggle('on',t===which);
   });
@@ -1303,21 +1422,47 @@ function drawGrid(){
   cv._px=px;
 }
 // ---- tool palette + click/drag placement ----
+// The full droppable-item palette (SPEC_DASHBOARD: "items that can be dropped should be
+// available on every map page, not on a separate keeper's page"). Click a tool, then click a
+// cell -- on BOTH the 2D Terrarium map (buildPalette/placeAt) and the Isometric view
+// (buildIsoTools/isoPick's drop branch), which share this exact same list.
 const TOOLS=[
   {id:'food',label:'🍞 Feed',url:'/api/keeper/food'},
   {id:'seed',label:'🌱 Seeds',url:'/api/keeper/seed'},
   {id:'rain',label:'🌧️ Rain',url:'/api/keeper/water',body:{big:false}},
   {id:'crickets',label:'🦗 Crickets',url:'/api/keeper/release',body:{species:'cricket'}},
   {id:'ants',label:'🐜 Ants',url:'/api/keeper/release',body:{species:'ant'}},
-  {id:'ignite',label:'🔥 Firecracker',url:'/api/keeper/ignite',danger:true},
+  {id:'small_spider',label:'🕷️ Small Spider',url:'/api/keeper/release',body:{species:'small_spider'}},
+  {id:'fly',label:'🪰 Flies',url:'/api/keeper/release',body:{species:'fly'}},
+  {id:'squirrel',label:'🐿️ Squirrel',url:'/api/keeper/release',body:{species:'squirrel'}},
+  {id:'rabbit',label:'🐇 Rabbit',url:'/api/keeper/release',body:{species:'rabbit'}},
+  {id:'mouse',label:'🐁 Mouse',url:'/api/keeper/release',body:{species:'mouse'}},
   {id:'topple',label:'⛏️ Topple',url:'/api/keeper/topple',danger:true},
+  {id:'gift_abacus',label:'🧮 Abacus',url:'/api/keeper/gift?kind=abacus',variant:'gold'},
+  {id:'gift_watch',label:'⌚ Watch',url:'/api/keeper/gift?kind=watch',variant:'gold'},
+  {id:'gift_calculator',label:'🔢 Calculator',url:'/api/keeper/gift?kind=calculator',variant:'gold'},
+  {id:'gift_pi',label:'🍇 Raspberry Pi',url:'/api/keeper/gift?kind=pi',variant:'gold'},
+  {id:'mat_toothpick',label:'🦷 Toothpick',url:'/api/keeper/material',body:{kind:'toothpick'}},
+  {id:'mat_string',label:'🧵 String',url:'/api/keeper/material',body:{kind:'string'}},
+  {id:'mat_log',label:'🪵 Lincoln Log',url:'/api/keeper/material',body:{kind:'lincoln_log'}},
+  {id:'mat_pipe',label:'🔧 Copper Pipe',url:'/api/keeper/material',body:{kind:'copper_pipe'}},
+  {id:'mat_tacks',label:'📌 Tacks',url:'/api/keeper/material',body:{kind:'tacks'}},
+  {id:'ignite',label:'🔥 Firecracker',url:'/api/keeper/ignite',danger:true,variant:'wrath'},
+  {id:'deluge',label:'🌊 Deluge',url:'/api/keeper/water',body:{big:true},danger:true,variant:'wrath'},
+  {id:'spider',label:'🕷️ Big Spider',url:'/api/keeper/release',body:{species:'spider'},danger:true,variant:'wrath'},
+  {id:'scorpion',label:'🦂 Scorpion',url:'/api/keeper/release',body:{species:'scorpion'},danger:true,variant:'wrath'},
+  {id:'snake',label:'🐍 Snake',url:'/api/keeper/release',body:{species:'snake'},danger:true,variant:'wrath'},
+  {id:'hornets',label:'🐝 Hornets',url:'/api/keeper/release',body:{species:'hornets'},danger:true,variant:'wrath'},
+  {id:'heat',label:'🥵 Heat',url:'/api/keeper/temp',body:{dir:'heat'},danger:true,variant:'wrath'},
+  {id:'cold',label:'🥶 Cold',url:'/api/keeper/temp',body:{dir:'cold'},danger:true,variant:'wrath'},
+  {id:'cat',label:'🐈 The Cat',url:'/api/keeper/cat',danger:true,variant:'wrath'},
 ];
 let tool='food';
 function buildPalette(){
   const p=document.getElementById('palette'); if(!p||p._built)return; p._built=true;
   TOOLS.forEach(function(t){
     const b=document.createElement('button');
-    b.className='tool'+(t.danger?' danger':'')+(t.id===tool?' on':'');
+    b.className='tool'+(t.danger?' danger':'')+(t.variant?' '+t.variant:'')+(t.id===tool?' on':'');
     b.textContent=t.label; b.dataset.id=t.id;
     b.onclick=function(){tool=t.id;
       p.querySelectorAll('.tool').forEach(function(x){x.classList.toggle('on',x.dataset.id===tool);});};
@@ -1426,6 +1571,17 @@ function isoCam(){const o=ISO.orbit;
   ISO.cam.position.set(x,y,z);ISO.cam.lookAt(o.tx,o.ty,o.tz);}
 function isoLoop(){if(!ISO.on)return;isoCam();ISO.ren.render(ISO.scene,ISO.cam);
   ISO.raf=requestAnimationFrame(isoLoop);}
+// DB16 Revision 6 (2026-07-26): a per-group single-layer depth-peel technique was attempted here
+// (depth-only prepass to find the nearest surface per pixel per depth group, then a shade pass
+// drawing only that surface) and REVERTED after Tier-2 GPU verification
+// (tools/oit_check.html) caught it failing -- see SPEC_DASHBOARD DB16 Revision 7 for the full
+// isolation-test log. Root cause: this vendored three.js r128 build does not respect `depthTest`
+// for `transparent:true` materials across separate render() calls in the way the technique
+// requires, confirmed via six independent isolation tests (opaque materials work correctly;
+// transparent materials do not, regardless of depthWrite/side/sortObjects, or even forcing
+// transparent:false + explicit blending). This is a genuine library-level finding, not a guess --
+// exactly what the Tier-2 harness exists to catch before shipping. Standard alpha-over blending
+// (Revision 5, isoBuildMesh below) remains the shipped behavior.
 const _dummy3=window.THREE?new THREE.Object3D():null, _col3=window.THREE?new THREE.Color():null;
 function isoGrow(mesh,cap,geom,mat){
   if(mesh&&mesh.userData.cap>=cap)return mesh;
@@ -1493,8 +1649,12 @@ function isoLegend(D){
 }
 function isoBuild(D){
   if(!ISO.init)return;
+  if(ISO.blueprintGroup){ISO.scene.remove(ISO.blueprintGroup);   // leaving DB16 mode -- clear its meshes
+    ISO.blueprintGroup.children.forEach(function(m){m.geometry.dispose();m.material.dispose();});
+    ISO.blueprintGroup=null;}
   const n=D.n,xs=b64u8(D.xs),ys=b64u8(D.ys),zs=b64u8(D.zs),t=b64u8(D.t),o=b64u8(D.o);
   const colcol=D.colors||{},cx=D.w/2,cy=D.h/2;
+  ISO._meshCx=cx;ISO._meshCy=cy;ISO._lastD=D;   // cached for isoPick's drop-tool ground raycast
   ISO._pal=D.palette||{};
   // solids: one textured InstancedMesh per voxel type (CC0 sprite on the faces), owner-tinted, translucent
   if(ISO.solidGroup){ISO.scene.remove(ISO.solidGroup);
@@ -1530,6 +1690,13 @@ function isoBuild(D){
     mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
     ISO.solidGroup.add(mesh);
   }
+  isoBuildEntities(D);
+}
+// Layer 2 (entities: units/objects/plants/beasts/maw) -- SHARED between isoBuild (DB13/DB14/DB15)
+// and isoBuildMesh (DB16 Blueprint/Cutaway): always opaque, always camera-facing, regardless of
+// which solid/opening render mode is active underneath.
+function isoBuildEntities(D){
+  const cx=D.w/2,cy=D.h/2;
   // creatures: emoji SPRITES that always face the camera — a cat looks like a cat, an ant like an ant,
   // the maw a zerg-ish 👾. Owned life gets a light house tint; wild beasts keep their natural emoji colour.
   const E=D.ents||[];
@@ -1549,8 +1716,161 @@ function isoBuild(D){
   isoLegend(D);
   if(!ISO.orbit._framed){ISO.orbit.rad=Math.max(D.w,D.h)*1.15;ISO.orbit.ty=D.d*0.35;ISO.orbit._framed=true;}
 }
+// ---- DB16: Blueprint/Cutaway mode -- greedy-meshed quads, rendered as BOUNDARY LINES only ----
+// (Revision 3: no fill polygon -- see isoBuildMesh's docstring comment below for why.)
+const ISO_OPENING_COLOR=[0.55,0.42,0.30];   // warm "lantern-lit chamber floor" tone, independent of type palette
+function isoQuadCorners(q){
+  // Returns 4 corner [x,y,z] scene positions (matches isoBuild's world->scene convention:
+  // sceneX=worldX-cx, sceneY=worldZ (height), sceneZ=worldY-cy) for one merged quad.
+  const cx=ISO._meshCx,cy=ISO._meshCy;
+  const u0=q.u0,v0=q.v0,u1=q.u0+q.uw,v1=q.v0+q.vh,c=q.coord;
+  if(q.axis==='z'){          // horizontal plane: u=x, v=y, fixed height=coord
+    return [[u0-cx,c,v0-cy],[u1-cx,c,v0-cy],[u1-cx,c,v1-cy],[u0-cx,c,v1-cy]];
+  }
+  if(q.axis==='x'){          // vertical plane facing +/-x: u=y, v=z, fixed x=coord-cx
+    return [[c-cx,v0,u0-cy],[c-cx,v0,u1-cy],[c-cx,v1,u1-cy],[c-cx,v1,u0-cy]];
+  }
+  // axis==='y': vertical plane facing +/-y: u=x, v=z, fixed y=coord-cy
+  return [[u0-cx,v0,c-cy],[u1-cx,v0,c-cy],[u1-cx,v1,c-cy],[u0-cx,v1,c-cy]];
+}
+// Revision 3 (removed fill entirely -- WRONG, corrected by Revision 4 below; kept for history):
+// "remember populous? ... think like water. water you can literally see through. imagine water
+// doesn't get darker as you look through it." Misread as "draw no fill, lines only."
+//
+// Revision 4 (2026-07-25, user verbatim, correcting Revision 3): "you didn't fill in the shaded
+// transparency layers (for land and water) ... I gave you a water analogy that you can see the
+// COLOR of the water, I expect the same for land, it just has a transparency alpha that is
+// consistent throughout wherever that continuous space draws through." Attempted fix: CustomBlending
+// + MaxEquation, reasoning that max(alpha,alpha)=alpha regardless of stack depth. THIS WAS WRONG AND
+// REVERTED (see Revision 5) -- against an opaque sky background, per-channel color max converges to
+// whichever operand has the higher raw channel value, which in practice reads as the material's own
+// UN-attenuated color with no visible blending at all: the screenshot showed fully OPAQUE sand, worse
+// than before, not the intended translucency. Untested GPU blend-mode trivia shipped without a way to
+// visually verify it -- a real mistake, not a defensible tradeoff.
+//
+// Revision 5 (2026-07-25): reverted to STANDARD alpha-over blending (three.js default), the only
+// technique here that is unambiguously, verifiably correct without live rendering. Boundary lines
+// stay. Honest limitation, stated plainly: standard blending DOES compound somewhat when many
+// translucent surfaces of a view ray stack (that's the nature of "over" compositing, not a bug) --
+// true depth-independent translucency (order-independent transparency) is a materially larger,
+// separate rendering technique (multi-pass peeling or a weighted-blended OIT accumulation buffer),
+// not a one-line blend-mode fix. Flagged for the user to evaluate against this real (not broken)
+// baseline before investing in that bigger lift.
+function isoBuildMesh(D){
+  if(!ISO.init)return;
+  ISO._meshCx=D.w/2;ISO._meshCy=D.h/2;
+  ISO._pal=D.palette||{};
+  if(ISO.blueprintGroup){ISO.scene.remove(ISO.blueprintGroup);
+    ISO.blueprintGroup.children.forEach(function(m){m.geometry.dispose();m.material.dispose();});}
+  ISO.blueprintGroup=new THREE.Group();ISO.scene.add(ISO.blueprintGroup);
+  if(ISO.solidGroup){ISO.scene.remove(ISO.solidGroup);ISO.solidGroup=null;}   // DB13/15 per-voxel group, unused here
+  const byLayer={ground_solid:[],above_ground:[],opening:[]};
+  (D.quads||[]).forEach(function(q){(byLayer[q.layer]||byLayer.ground_solid).push(q);});
+  const edgeMode=ISO.edgeMode||'full';
+  // Silhouette/coarse modes need edge-sharing counted across the WHOLE mesh (all layers), not
+  // per-layer -- an above_ground cap and the ground_solid wall beneath it share a real edge too.
+  const edgeKey=function(a,c2){
+    const r=function(v){return Math.round(v*64);};   // quantize to cancel float jitter, not geometry
+    const p1=[r(a[0]),r(a[1]),r(a[2])],p2=[r(c2[0]),r(c2[1]),r(c2[2])];
+    return (p1<p2?p1.concat(p2):p2.concat(p1)).join(',');
+  };
+  let edgeCount=null,edgeTypes=null;
+  if(edgeMode!=='full'){
+    edgeCount={};edgeTypes={};
+    const waterTy=String(D.water_ty);
+    (D.quads||[]).forEach(function(q){
+      const corners=isoQuadCorners(q);
+      // Phase, not material: aether (air, no quad at all) / earth (any solid, regardless of which
+      // material -- sand next to stone is still one "earth" mass) / water. Only a phase CHANGE is
+      // a boundary worth a line; two different solids touching are not.
+      const phase=(String(q.ty)===waterTy)?'water':'earth';
+      for(let k=0;k<4;k++){
+        const key=edgeKey(corners[k],corners[(k+1)%4]);
+        edgeCount[key]=(edgeCount[key]||0)+1;
+        (edgeTypes[key]||(edgeTypes[key]=new Set())).add(phase);
+      }
+    });
+  }
+  for(const layer in byLayer){
+    const qs=byLayer[layer];if(!qs.length)continue;
+    const positions=[],colors=[],lineVerts=[],lineColors=[];
+    const fillAlpha=(layer==='opening')?0.55:0.4;   // ONE constant alpha for this whole layer, any depth
+    qs.forEach(function(q){
+      const corners=isoQuadCorners(q);
+      // Fill and line both take the MATERIAL's own color (water's is blue, stone's is grey, sand's
+      // is tan, ...) -- no face-orientation shading, no per-layer flat tint: the color IS the material.
+      const p=(layer==='opening')?ISO_OPENING_COLOR.map(function(v){return v*255;})
+                                  :((ISO._pal&&ISO._pal[String(q.ty)])||[120,120,120]);
+      const r=p[0]/255,g=p[1]/255,b=p[2]/255;
+      [0,1,2,0,2,3].forEach(function(ci){
+        const c=corners[ci];positions.push(c[0],c[1],c[2]);colors.push(r,g,b);
+      });
+      if(edgeMode==='none'){
+        // No boundary lines at all -- the translucent fill IS the shape. Open air draws no quad
+        // (nothing there to fill), so absence of color already reads as open space; a solid mass
+        // reads as its own silhouette through stacked alpha. Cheapest possible mode: skip the
+        // whole edge-corner loop, lineVerts/lineColors stay empty for this layer.
+        return;
+      }
+      for(let k=0;k<4;k++){
+        const a=corners[k],c2=corners[(k+1)%4];
+        if(edgeMode==='phase'){
+          // Draw only phase boundaries -- aether/earth/water -- not material boundaries. This
+          // edge borders void (count===1: aether on the other side, always a real line) or two
+          // DIFFERENT phases meet here (types.size>1: earth against water). A same-phase seam
+          // (two different solids touching, or a same-phase single-voxel stair step) shares this
+          // edge between two quads of the identical phase -- count>1 AND types.size===1 -- and is
+          // skipped: color may still shift block-by-block inside one earth mass, but no line.
+          const key=edgeKey(a,c2);
+          if(edgeCount[key]>1 && edgeTypes[key].size===1) continue;
+        } else if(edgeMode!=='full'){
+          if(edgeCount[edgeKey(a,c2)]>1) continue;
+          // 'coarse' goes one step further than 'silhouette': on live terrain, height varies by a
+          // single voxel almost every column, so nearly every step edge is UNIQUE (nothing to
+          // dedupe against) and silhouette alone barely thins the staircase. 'coarse' drops any
+          // edge shorter than 3.5 world units outright -- eats fine single-step relief in exchange
+          // for a genuinely calmer outline; 'silhouette' is the fidelity-preserving option instead.
+          if(edgeMode==='coarse'){
+            const dx=a[0]-c2[0],dy=a[1]-c2[1],dz=a[2]-c2[2];
+            if(Math.sqrt(dx*dx+dy*dy+dz*dz)<3.5) continue;
+          }
+        }
+        lineVerts.push(a[0],a[1],a[2],c2[0],c2[1],c2[2]);
+        lineColors.push(r,g,b,r,g,b);
+      }
+    });
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+    // Standard alpha-over blending (three.js default) -- verifiably correct without live rendering,
+    // unlike the reverted MaxEquation attempt. depthWrite:false so every layer along the ray still
+    // shows through (the x-ray requirement); DoubleSide so a quad reads the same from either side.
+    const mat=new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide,
+      transparent:true,opacity:fillAlpha,depthWrite:false});
+    ISO.blueprintGroup.add(new THREE.Mesh(geo,mat));
+    const lineGeo=new THREE.BufferGeometry();
+    lineGeo.setAttribute('position',new THREE.Float32BufferAttribute(lineVerts,3));
+    lineGeo.setAttribute('color',new THREE.Float32BufferAttribute(lineColors,3));
+    const lineMat=new THREE.LineBasicMaterial({vertexColors:true,transparent:true,
+      opacity:(layer==='opening')?1.0:0.85,depthWrite:false});
+    ISO.blueprintGroup.add(new THREE.LineSegments(lineGeo,lineMat));
+  }
+  if(!ISO.orbit._framed){ISO.orbit.rad=Math.max(D.w,D.h)*1.15;ISO.orbit.ty=D.d*0.35;ISO.orbit._framed=true;}
+}
 async function isoPoll(){try{
   const p=[];if(ISO.izCap!=null)p.push('zmax='+ISO.izCap);
+  if(ISO.blueprint){                          // DB16: greedy-meshed 4-layer Cutaway mode
+    const u='/api/voxel_mesh?'+p.join('&');
+    const r=await fetch(u);if(r.ok){const D=await r.json();
+      const s=document.getElementById('izslider');
+      if(s&&+s.max===1&&D.d){s.max=D.d-1;s.value=D.d-1;}
+      isoBuildMesh(D);
+      // entities still come from /api/voxels (D.ents) -- fetch once alongside for the sprite layer
+      const er=await fetch('/api/voxels?'+p.concat(['surface=1']).join('&'));
+      if(er.ok){const ED=await er.json();isoBuildEntities(ED);}
+    }
+    return;
+  }
   if(ISO.surface)p.push('surface=1');else p.push('volume=1');   // default: every solid layer (see-through stack)
   const u='/api/voxels?'+p.join('&');
   const r=await fetch(u);if(r.ok){const D=await r.json();
@@ -1559,10 +1879,25 @@ async function isoPoll(){try{
     isoBuild(D);}}catch(e){}}
 // ---- 3D break/place picking (the Minecraft loop) ----
 function isoPick(e){
-  if(!ISO.solidGroup||!window.THREE)return;
+  if(!window.THREE)return;
   const cv=ISO.ren.domElement,rect=cv.getBoundingClientRect();
   const m=new THREE.Vector2(((e.clientX-rect.left)/rect.width)*2-1,-((e.clientY-rect.top)/rect.height)*2+1);
   const rc=new THREE.Raycaster();rc.setFromCamera(m,ISO.cam);
+  if(ISO.tool==='drop'&&ISO.dropItem){
+    // Drop tools only need the WORLD (x,y) under the cursor -- raycast against whichever ground
+    // group is currently visible (DB15's per-voxel solidGroup, or DB16's Cutaway blueprintGroup)
+    // and read the hit point directly; no per-instance vox metadata required (unlike break/place).
+    const ground=ISO.blueprintGroup||ISO.solidGroup;if(!ground)return;
+    const hits=rc.intersectObjects(ground.children,false);
+    if(!hits.length)return;
+    const p=hits[0].point,cx=ISO._meshCx!=null?ISO._meshCx:(ISO._lastD?ISO._lastD.w/2:0),
+          cy=ISO._meshCy!=null?ISO._meshCy:(ISO._lastD?ISO._lastD.h/2:0);
+    const x=Math.round(p.x+cx-0.5),y=Math.round(p.z+cy-0.5);
+    const t=ISO.dropItem,body=Object.assign({x:x,y:y},t.body||{});
+    post(t.url,body).then(isoPoll);
+    return;
+  }
+  if(!ISO.solidGroup)return;
   const hits=rc.intersectObjects(ISO.solidGroup.children,false);
   if(!hits.length)return;
   const h=hits[0],v=h.object.userData.vox&&h.object.userData.vox[h.instanceId];
@@ -1589,17 +1924,64 @@ function buildIsoTools(){
   ISO_TOOLS.forEach(function(t){
     const b=document.createElement('button');b.className='tool'+(t.danger?' danger':'')+(t.id==='look'?' on':'');
     b.textContent=t.label;b.dataset.key=t.id+(t.block||'');
-    b.onclick=function(){ISO.tool=t.id;if(t.block)ISO.block=t.block;
+    b.onclick=function(){ISO.tool=t.id;if(t.block)ISO.block=t.block;ISO.dropItem=null;
+      p.querySelectorAll('.tool').forEach(function(x){x.classList.toggle('on',x.dataset.key===b.dataset.key);});};
+    p.appendChild(b);
+  });
+  // The SAME droppable-item palette as the 2D map -- click a tool, then click a spot in the
+  // 3D view (isoPick's drop branch raycasts the ground to find x,y under the cursor).
+  TOOLS.forEach(function(t){
+    const b=document.createElement('button');
+    b.className='tool'+(t.danger?' danger':'')+(t.variant?' '+t.variant:'');
+    b.textContent=t.label;b.dataset.key='drop:'+t.id;
+    b.onclick=function(){ISO.tool='drop';ISO.dropItem=t;
       p.querySelectorAll('.tool').forEach(function(x){x.classList.toggle('on',x.dataset.key===b.dataset.key);});};
     p.appendChild(b);
   });
   const fb=document.createElement('button');fb.className='tool';fb.id='isoSurfBtn';fb.textContent='🗺 Surface only';
   fb.onclick=isoToggleSurface;p.appendChild(fb);
+  ISO.blueprint=true;                  // Cutaway is the DEFAULT iso view now, not an opt-in toggle
+  const bb=document.createElement('button');bb.className='tool on';bb.id='isoBlueprintBtn';
+  bb.textContent='💠 X-ray view';bb.onclick=isoToggleBlueprint;p.appendChild(bb);
+  ISO.edgeMode='none';                  // user-confirmed: fill alone reads shape unambiguously, see isoBuildMesh's EDGE_MODES
+  const eb=document.createElement('button');eb.className='tool on';eb.id='isoEdgeBtn';
+  eb.textContent='▦ edges: none';eb.onclick=isoCycleEdgeMode;p.appendChild(eb);
 }
 function isoToggleSurface(){
   // Surface only = just the top tile per column; default = every layer (see through the stack)
   ISO.surface=!ISO.surface;
   document.getElementById('isoSurfBtn').textContent=ISO.surface?'🧊 All layers':'🗺 Surface only';
+  isoPoll();
+}
+const ISO_EDGE_MODES=['full','silhouette','coarse','phase','none'];
+function isoCycleEdgeMode(){
+  // Five candidate boundary-line strategies, cycled live so they can be A/B'd without a reload:
+  // 'full' = every quad draws all 4 edges (the original, dense-looking baseline).
+  // 'silhouette' = an edge is drawn only if it is NOT shared with another quad at the identical
+  //   3D position -- shared edges are interior seams between two merged faces and cancel out,
+  //   leaving only true boundary/void edges. On real terrain, most single-voxel stair steps are
+  //   still unique edges (nothing to cancel against), so this barely thins dense terracing.
+  // 'coarse' = silhouette edges, plus drop any edge shorter than 3.5 world units outright. Also
+  //   barely helps on real terrain: the dense look comes from many genuinely LONG contour lines
+  //   (one per terrace level), not short stair-step fragments, so length filtering has little to cut.
+  // 'phase' = trace phase boundaries, not material boundaries: aether (open air, never drawn --
+  //   there's no quad there to begin with), earth (any solid, whatever it's made of) and water.
+  //   Draw an edge only where phase actually changes -- earth/aether, water/aether, earth/water --
+  //   never between two different solids or two water cells. One contiguous earth mass can shift
+  //   color block-by-block (sand next to stone next to dirt) with zero interior lines.
+  // 'none' = no lines at all. The stacked translucent fills alone define every shape: open air is
+  //   simply the absence of a quad, so it already reads as empty space with zero drawing cost.
+  const i=ISO_EDGE_MODES.indexOf(ISO.edgeMode);
+  ISO.edgeMode=ISO_EDGE_MODES[(i+1)%ISO_EDGE_MODES.length];
+  document.getElementById('isoEdgeBtn').textContent='▦ edges: '+ISO.edgeMode;
+  isoPoll();
+}
+function isoToggleBlueprint(){
+  // DB16: greedy-meshed, flat-shaded, 4-layer Cutaway mode -- a new toggle, additive alongside
+  // the existing DB13/DB14/DB15 translucent x-ray view (not a replacement).
+  ISO.blueprint=!ISO.blueprint;
+  document.getElementById('isoBlueprintBtn').classList.toggle('on',ISO.blueprint);
+  document.getElementById('isoBlueprintBtn').textContent=ISO.blueprint?'💠 X-ray view':'⛏️ Cutaway';
   isoPoll();
 }
 function bindIsoDepth(){
@@ -1705,19 +2087,8 @@ def main():
     # LOAD above), so the fresh game becomes what a later plain resume picks up.
     runner = TerrariumRunner(sim, sps=args.sps, save_path=args.persist)
 
-    # DB12: the live LLM saga — a CasterThread narrates each age into sim._llm_saga (fail-soft: if Ollama
-    # is down the feed just stays empty; the game is unaffected). Exposed via build_state -> the Saga tab.
-    try:
-        from collections import deque
-        from saga_cast import CasterThread, DEFAULT_MODEL as _CASTER_MODEL
-        sim._llm_saga = deque(maxlen=12)
-        _caster = CasterThread(sim, sim._llm_saga, model=_CASTER_MODEL,
-                               interval=25.0, lock=runner.lock)
-        _caster.start()
-        print(f"[keeper] SAGA - the chronicler narrates each age via {_CASTER_MODEL} (Ollama; fail-soft)")
-    except Exception as _e:
-        print(f"[keeper] saga narrator unavailable ({type(_e).__name__}) - the Saga tab shows the chronicle only")
-
+    # DB12: the live LLM saga now starts inside create_app() itself (so `sandkings.py --live --web` gets
+    # it too, not just this standalone entrypoint) — see create_app()'s own DB12 comment.
     app = create_app(runner)
     runner.start()
     import uvicorn

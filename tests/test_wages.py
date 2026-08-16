@@ -659,5 +659,110 @@ class TestWagesPersistence(unittest.TestCase):
         assert len(sim._wage_contracts()) == 1
 
 
+class TestWG13ProductionIncome(unittest.TestCase):
+    """WG13 (revised 2026-07-25): production-scaled income replaces the flat
+    ECON_GRAIN_FLOOR top-up. C2/C3/C4/C6 from the WG13 decision's acceptance criteria."""
+
+    def test_c2_mint_matches_forecast_conversion_and_updates_ledger(self):
+        """A colony's food surplus mints at the SAME GRAIN_SCALE/GRAIN_MINT conversion
+        _score_forecasts uses, and credits currency + grains_minted + house_grains together."""
+        from sandkings import GRAIN_SCALE, GRAIN_MINT
+        sandkings_module = sys.modules['sandkings']
+        original_wage_enabled = sandkings_module.WAGE_ENABLED
+        try:
+            sandkings_module.WAGE_ENABLED = True
+            sim = make_sim()
+            colony = sim.colonies[0]
+            colony.currency = 10.0
+            colony._last_settle_food = colony.maw.food_stored
+            delta = 30.0
+            colony.maw.food_stored += delta
+            minted_before = getattr(sim, 'grains_minted', 0.0)
+            house = sim._house_name(colony)
+            house_before = sim._house_grains().get(house, 0.0)
+
+            sim._production_income()
+
+            expected_reward = (delta / GRAIN_SCALE) * GRAIN_MINT
+            assert abs(colony.currency - (10.0 + expected_reward)) < 1e-6
+            assert abs(getattr(sim, 'grains_minted', 0.0) - (minted_before + expected_reward)) < 1e-6
+            assert abs(sim._house_grains()[house] - (house_before + expected_reward)) < 1e-6
+            # last_settle_food advances so the same surplus isn't minted twice
+            assert colony._last_settle_food == colony.maw.food_stored
+
+        finally:
+            sandkings_module.WAGE_ENABLED = original_wage_enabled
+
+    def test_c2_no_mint_on_zero_or_negative_surplus(self):
+        """A colony that didn't gain food (or lost some) mints nothing -- no floor to fall back on."""
+        sandkings_module = sys.modules['sandkings']
+        original_wage_enabled = sandkings_module.WAGE_ENABLED
+        try:
+            sandkings_module.WAGE_ENABLED = True
+            sim = make_sim()
+            colony = sim.colonies[0]
+            colony.currency = 5.0
+            colony._last_settle_food = colony.maw.food_stored
+            colony.maw.food_stored -= 10.0   # lost food since last settlement
+
+            sim._production_income()
+
+            assert colony.currency == 5.0, "no floor to top up to -- balance stays exactly where it was"
+        finally:
+            sandkings_module.WAGE_ENABLED = original_wage_enabled
+
+    def test_c3_marginal_value_nonzero_at_the_bottom(self):
+        """The old flat floor erased marginal grain value below 60: give one away, get reset to
+        60 anyway. The revised mint has no such floor -- a transfer away from a low balance
+        actually sticks."""
+        sandkings_module = sys.modules['sandkings']
+        original_wage_enabled = sandkings_module.WAGE_ENABLED
+        try:
+            sandkings_module.WAGE_ENABLED = True
+            sim = make_sim()
+            colony = sim.colonies[0]
+            colony.currency = 10.0          # deep below the OLD 60-grain floor
+            colony._last_settle_food = colony.maw.food_stored   # zero surplus this interval
+            colony.currency -= 1.0          # give a grain away
+
+            sim._production_income()
+
+            assert colony.currency == 9.0, (
+                "a colony below the old floor must NOT be reset to 60 -- giving away a grain "
+                "must cost exactly 1 grain, not nothing")
+        finally:
+            sandkings_module.WAGE_ENABLED = original_wage_enabled
+
+    def test_c4_market_still_forms_contracts_with_production_income(self):
+        """No regression: the wage market can still bootstrap and open contracts once colonies
+        have accumulated production income, without any flat floor."""
+        sandkings_module = sys.modules['sandkings']
+        original_wage_enabled = sandkings_module.WAGE_ENABLED
+        try:
+            sandkings_module.WAGE_ENABLED = True
+            sim = make_sim(seed=7)
+            # Seed food surplus + currency directly so the test isn't at the mercy of the
+            # colony AI's own food-gathering rate (that's a different system's concern).
+            for c in sim.colonies:
+                c.currency = 80.0
+                c._last_settle_food = c.maw.food_stored
+            for step in range(SETTLEMENT_INTERVAL * 3):
+                sim.step_count = step
+                sim._labor_market_tick()
+            assert any(getattr(c, 'currency', 0.0) > 0 for c in sim.colonies), (
+                "colonies retain currency -- the market has liquidity without a flat floor")
+        finally:
+            sandkings_module.WAGE_ENABLED = original_wage_enabled
+
+    def test_c5_gate_off_is_inert(self):
+        """WAGE_ENABLED=False: _production_income is never reached (byte-identical off)."""
+        sim = make_sim()
+        colony = sim.colonies[0]
+        colony.currency = 1.0
+        colony.maw.food_stored += 1000.0
+        sim._labor_market_tick()   # WAGE_ENABLED is False by default
+        assert colony.currency == 1.0, "gate off -- _production_income must never run"
+
+
 if __name__ == '__main__':
     unittest.main()

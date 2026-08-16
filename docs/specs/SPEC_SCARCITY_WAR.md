@@ -1,6 +1,6 @@
 # SPEC — Dog-eat-dog scarcity war (invert the trigger)
 
-Status: IN PROGRESS (War & Survival arc, Phase 3). Baseline-ON, opt-out `--no-scarcity-war`. Amends
+Status: IMPLEMENTED (War & Survival arc, Phase 3). Baseline-ON, non-optional (no disable flag). Amends
 SPEC_POLITICS war-footing (T10/P5). Depends on Phase 2 (winter must make colonies starve for the trigger
 to fire).
 

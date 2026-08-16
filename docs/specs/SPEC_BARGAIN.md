@@ -632,7 +632,7 @@ from trade to force or force to annihilation toward a rival. All gated by
 
 ## Status / Reconciliation
 
-- **Drafted 2026-07-10.** Spec-first: implementation pending. Terminal module (M4)
+- **Drafted 2026-07-10. Implemented.** Terminal module (M4)
   of the inter-colony arc; depends on M1 `SPEC_LABOR`, M2 `SPEC_SUBJUGATION`,
   M3 `SPEC_WAGES` (all implemented). **Closes the arc.**
 - **Supersedes** the SJ9 `--subjugation` war-driven stance and the WG12 `--wages`

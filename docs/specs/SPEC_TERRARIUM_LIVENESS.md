@@ -3,7 +3,7 @@
 Layer: **Requirements** + **Behavioral** blocks (feeding phase, colony death cascade).
 Governs: `sandkings.py` — terrain generation, the economy phases of
 `SandKingsSimulation.step()`, worker/soldier AI additions, Maw combat, and
-colony respawn. Status: draft → implement → reconcile (log at bottom).
+colony respawn. Status: implemented → reconciled (log at bottom).
 
 ## 1. Defect being corrected
 
@@ -168,9 +168,10 @@ is in numeric order.
   has none. CLI: `--persist [DB]` (default path `terrarium.db`) resumes
   from the db when it exists (else starts fresh) and autosaves on exit in
   both live and GIF modes; in live mode the `K` key saves a snapshot on
-  demand and logs to the event feed (T9 catalog). Neural init
-  (`--use-neural`) applies only to fresh sims — resumed sims keep their
-  evolved brains. Round-trip MUST preserve step_count, voxels, ownership,
+  demand and logs to the event feed (T9 catalog). Neural init is
+  baseline-ON (`--no-neural` opts out); seeding is per-colony — a brain is
+  built only where `genome.brain is None`, so a resumed colony MUST keep
+  its evolved brain and a resumed colony lacking one is seeded fresh. Round-trip MUST preserve step_count, voxels, ownership,
   colonies (units, food, maw HP), pending respawns, and the event feed.
 - **T14** (Round J — outcome fitness) The maw-siege damage pass MUST live in
   `SandKingsSimulation._apply_maw_siege_damage()` so both the base

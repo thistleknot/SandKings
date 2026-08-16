@@ -71,6 +71,72 @@ POP_SUCCESSION = "SUCCESSION"           # reserved: Phase-1+ succession       [p
 POP_DORMANT    = "DORMANT"              # reserved: Phase-1+ empty slot       [prov:C]
 POP_STATES = frozenset({POP_ACTIVE, POP_SUCCESSION, POP_DORMANT})
 MIN_ACTIVE_COLONIES = 2                  # liveness FLOOR: below this, founding fills in (Phase 6) [prov:C]
+
+# _deactivate_slot scrub registry (SPEC_POPULATION §3.1) — the machine-readable checklist of every
+# per-colony/beast/sim surface a slot scrub must clear. `field=None` rows are dict/array/politics
+# surfaces asserted by the existing POP-3 battery, not by field-equality; `target='colony'` rows are
+# diffed field-by-field by tests/test_population.py's checklist-enforcement test (POP-6). A spec that
+# introduces new per-colony/per-beast/sim id-keyed state MUST add a row here (or add the field name to
+# SLOT_SCRUB_PRESERVE with a rationale) in the same change — POP-6 fails otherwise.
+SLOT_SCRUB_SURFACES = (
+    ("pheromone_channel",  "sim",    None, None, "SPEC_POPULATION"),
+    ("ownership_voxels",   "sim",    None, None, "SPEC_POPULATION"),
+    ("politics_relations", "sim",    None, None, "SPEC_POLITICS"),
+    ("politics_war_target","sim",    None, None, "SPEC_POLITICS"),
+    ("politics_betrayal",  "sim",    None, None, "SPEC_POLITICS"),
+    ("politics_hegemon",   "sim",    None, None, "SPEC_POLITICS"),
+    ("thrall_gift_refs",   "unit",   None, None, "SPEC_SUBJUGATION"),
+    ("monitors_learners",  "sim",    None, None, "SPEC_POPULATION"),
+    ("pending_respawns",   "sim",    None, None, "SPEC_POPULATION"),
+    ("units",              "colony", "units", None, "SPEC_POPULATION"),
+    ("disposition",        "colony", "favoritism", 0.0, "SPEC_DISPOSITION"),
+    ("kin_epoch",          "sim",    None, None, "SPEC_POPULATION"),
+    ("tributary_to",       "colony", "tributary_to", -1, "SPEC_SUZERAIN"),
+    ("overlord_of",        "colony", "overlord_of", frozenset(), "SPEC_SUZERAIN"),
+    ("overlord_grudge",    "colony", "overlord_grudge", 0.0, "SPEC_SUZERAIN"),
+    ("reciprocal_vassal",  "other_colony", None, None, "SPEC_SUZERAIN"),
+    ("suzerain_epoch",     "sim",    None, None, "SPEC_SUZERAIN"),
+    ("subjugation_memory", "colony", "subjugation_memory", 0.0, "SPEC_REPRESSION"),
+    ("wage_contracts",     "sim",    None, None, "SPEC_WAGES"),
+    ("beast_owner",        "beast",  "owner", -1, "SPEC_DOMESTICATION"),
+    ("madness",            "colony", "madness", 0.0, "SPEC_MADNESS"),
+    ("mad",                "colony", "mad", False, "SPEC_MADNESS"),
+    ("refugee_until",      "colony", "refugee_until", 0, "SPEC_FLOOD_REFUGEE"),
+    ("slot_liveness",      "colony", None, None, "SPEC_POPULATION"),
+    ("territory",          "colony", "territory", None, "SPEC_POPULATION"),
+    ("at_war",             "colony", "at_war", False, "SPEC_TIMBER_AND_FLAME"),
+    ("castrum_playbook",   "colony", "playbook", None, "SPEC_CASTRUM_PLAYS"),
+    ("castrum_active_play","colony", "active_play_id", None, "SPEC_CASTRUM_PLAYS"),
+    ("castrum_posture",    "colony", "active_play_posture", None, "SPEC_CASTRUM_PLAYS"),
+    ("castrum_ring_bonus", "colony", "active_play_ring_bonus", 0, "SPEC_CASTRUM_PLAYS"),
+)
+# Per-colony attribute names a slot scrub deliberately preserves — either (a) refounding replaces the
+# Colony object wholesale via _respawn_colony, so these never leak through the founding path, or (b) the
+# field is only ever read behind an is_alive() gate (65 call sites as of this change), so once R23
+# (maw.alive=False) lands it is functionally inert for the whole dormant window regardless of its stale
+# value — see SPEC_POPULATION §3.1 "Deliberately preserved / deferred". Adding a name here is the
+# explicit act of classifying a field as out of scrub scope; POP-6 enforces that every OTHER field is
+# either here or in SLOT_SCRUB_SURFACES.
+SLOT_SCRUB_PRESERVE = frozenset({
+    # (a) refounding replaces the object
+    'colony_id', 'maw', 'genome', 'house', 'generation', 'founded_step', 'pop_state',
+    'techs', 'tech_xp', 'crafted', 'currency', 'honey', 'keeper_sentiment',
+    # (a2) set on the FRESH object at founding time (_respawn_colony), read once for the
+    # founding log line, never again — never on the OLD deactivated slot's object
+    'reclaimed',
+    # (b) is_alive()-gated progress/behavioral state — inert while dormant post-R23
+    'farming', 'ore', 'ore_struck', 'keeper_fed_step', 'worshipped', 'breached',
+    'terminal_uses', 'memory_augment', '_sentiment_wrath', 'last_victory_step',
+    'stage', 'revelation', '_build_rotor', 'known_food', '_last_settle_food',
+    # (b3) SPEC_CASTRUM_PLAYS: only ever read when active_play_id is not None, which the scrub above
+    # already resets to None on this same slot -- a stale value is unreachable, never re-read
+    'active_play_fitness0',
+    # (b2) pop_state-gated (SPEC_POPULATION Phase 3-5): only ever read while
+    # pop_state == POP_SUCCESSION, which implies not is_alive() (the maw died
+    # naturally before the succession window opened) — stale after resolution
+    # is harmless, nothing re-reads it without that pop_state also being re-set
+    'succession_until',
+})
 # Succession (SPEC_SUCCESSION / decision 2026-07-11): a queen's death is a drama,
 # not an automatic respawn. A Spartan heir (high colony loyalty) resists the psionic
 # collapse and reclaims the line — SAME house continues, boosted. Below the gate the
@@ -492,6 +558,17 @@ FITNESS_TOURNAMENT_K = 3           # contenders sampled per tournament (selectio
 FITNESS_TERRITORY_W = 2.0          # fitness weight on territory size (expansion)
 FITNESS_LONGEVITY_W = 5.0          # fitness weight on lineage depth (generation = survival across respawns)
 
+# Castrum Plays (SPEC_CASTRUM_PLAYS, CP1-CP7): the maw as coach — a bounded per-colony playbook of
+# fortification-layout + deployment plays, called via a SPEC_SELECTION-style tournament over a derived
+# reward_ema (the colony's own _colony_fitness delta over the play's field-test window). Off -> the
+# original-plan ladder never runs, zero new RNG draws, battery byte-identical.
+CASTRUM_PLAYS_ENABLED = False       # module default False (battery byte-identical); entrypoint flips on
+CASTRUM_PLAY_LIBRARY_SIZE = FITNESS_TOURNAMENT_K  # bounded playbook size, reuses the selection-pressure knob directly
+# Increment 2 (per-caste deployment split, CP2's "soldiers ring the gate, scouts range the frontier"):
+# a separate gate from CASTRUM_PLAYS_ENABLED, mirroring MITE_HERBAL_ENABLED following MITE_STORM_ENABLED
+# -- the base playbook mechanic proves out first, the finer-grained deployment lands as its own increment.
+CASTRUM_DEPLOYMENT_ENABLED = False  # module default False (battery byte-identical); entrypoint flips on
+
 # Affordances (SPEC_AFFORDANCES, Evolution Proper Phase 2): the heritable behavioral repertoire. A capability's presence
 # is a LIABILITY = a non-additive product of two existing temperament genes (Tukey one-df epistasis), quantized to an
 # ordinal level and passed through a soft cut (soft_gate). The author writes ONLY the interaction map + the cut;
@@ -724,11 +801,19 @@ LABOR_MAX_UNITS = 4               # max seller units bound per labor contract (W
 GOODS_VOLUME_CAP = 5              # max goods units shipped per settlement interval (WG3b)
 NONVIABLE_LIMIT = 3               # consecutive non-viable settlements before contract closes (WG10)
 EPS_POWER = 1e-9                  # denominator guard for composite_power ratios (WG2/WG3)
-ECON_GRAIN_FLOOR = 60.0           # WG13 liquidity floor: min grains a living colony is topped up
-                                  # to each settlement interval when the market is ON. Grains
-                                  # otherwise mint only from (weak) forecast accuracy, so without a
-                                  # floor the market has no money to transact. Gated by WAGE_ENABLED
-                                  # (only reached inside _labor_market_tick), so default-neutral.
+
+# WG13 (revised 2026-07-25): the flat ECON_GRAIN_FLOOR top-up was an undeclared second mint —
+# it CONTRADICTED SPEC_CURRENCY's single-mint invariant (_score_forecasts is the only mint) and,
+# worse, zeroed out marginal grain value for any colony below it (WGA-2 "both sides strictly
+# gain" was false there). Measured: with the economy arc on, forecast-mint income is actually
+# ZERO over a 3000-step run for every colony — _score_forecasts only ever fires behind the
+# Machine-Age terminal (`_predict_tool`, port 7 value 4), which requires a built controller +
+# TERMINAL_UNLOCK ticks of uptime, unreachable in a normal game. Replaced with a second, always-
+# reachable, PRODUCTION-scaled mint: a living colony's net food surplus since its last
+# settlement is minted at the SAME conversion the forecast mint uses (GRAIN_SCALE/GRAIN_MINT
+# below) — not a new authored rate, the existing one. Both paths route through the same
+# `grains_minted`/`_house_grains` ledger, so CU4's "total useful economic output" now actually
+# counts every grain entering the world. See `_production_income` and SPEC_WAGES WG13/SPEC_CURRENCY.
 
 # The Bargain: Mode Selection by Net Extraction (SPEC_BARGAIN BG1-BG12)
 # Mode enum (BG1): string constants, pickle-trivial, log-readable
@@ -2649,6 +2734,7 @@ class SandKingsSimulation:
             self._succession_tick()          # advance any live succession windows
             self._population_tick()           # fill-in when sparse, bud when crowded
         self._maw_rl_tick()                  # 85% tier: maw real-RL directive (gated)
+        self._castrum_plays_tick()           # SPEC_CASTRUM_PLAYS: maw-as-coach playbook (gated)
 
         # 8. STORY LOG (SPEC_STORY_LOG SL1): append this turn's JSONL snapshot (opt-in via --log; None-by-
         # default -> inert, byte-identical). Pure read; consumes no RNG.
@@ -5600,18 +5686,35 @@ class SandKingsSimulation:
                             self._wage_contracts().append(contract)
                             self._log_event(f"House {self._house_name(seller_cand)} contracts {kind} to House {self._house_name(buyer_cand)}")
 
+    def _production_income(self):
+        """WG13 (revised): a living colony's net food surplus since its last settlement mints
+        grains at the SAME conversion _score_forecasts uses (GRAIN_SCALE/GRAIN_MINT) — this is
+        NOT a new authored rate, it reuses the one the forecast mint already establishes. Gives
+        every colony a reachable income path (forecast-mint requires deep Machine-Age progress
+        that a normal game rarely reaches) without minting from nothing: the value came from
+        real food production. Routes through the same grains_minted/_house_grains ledger as
+        _score_forecasts so CU4's total stays honest. Only called under WAGE_ENABLED."""
+        for c in self.colonies:
+            if not c.is_alive():
+                continue
+            last = getattr(c, '_last_settle_food', c.maw.food_stored)
+            delta = c.maw.food_stored - last
+            c._last_settle_food = c.maw.food_stored
+            if delta <= 0:
+                continue
+            reward = (delta / GRAIN_SCALE) * GRAIN_MINT
+            c.currency = getattr(c, 'currency', 0.0) + reward
+            self.grains_minted = getattr(self, 'grains_minted', 0.0) + reward
+            house = self._house_name(c)
+            grains = self._house_grains()
+            grains[house] = grains.get(house, 0.0) + reward
+
     def _labor_market_tick(self):
         """Main wage market tick: renegotiate, settle, open, suspend/close (WG11a)."""
         if not WAGE_ENABLED:
             return                         # DEFAULT-NEUTRAL: no RNG, no state — byte-identical
-        # WG13 liquidity floor (Fix B): grains mint only from weak forecast accuracy,
-        # so without a floor the market has no money and never transacts. Each
-        # settlement interval, top a broke living colony up to ECON_GRAIN_FLOOR so
-        # trade can always bootstrap (also seeds respawned colonies).
         if self.step_count % SETTLEMENT_INTERVAL == 0:
-            for c in self.colonies:
-                if c.is_alive() and getattr(c, 'currency', 0.0) < ECON_GRAIN_FLOOR:
-                    c.currency = ECON_GRAIN_FLOOR
+            self._production_income()      # WG13: production-scaled income (see rationale above)
         # order per coupling #7: renegotiate -> settle -> open -> suspend/close -> sweep
         if self.step_count % RENEGOTIATE_INTERVAL == 0:
             self._wage_renegotiate()   # WG9
@@ -6471,9 +6574,15 @@ class SandKingsSimulation:
                      or self._is_prosperous(colony))
                 and self._castle_step(unit, colony)):
             return True
+        # SPEC_CASTRUM_PLAYS CP2: a called 'turtle' play forces fortification priority regardless of the
+        # learned posture; a called 'raid' play suppresses it (the frontier-offense reading of CP2). Off
+        # -> getattr reads default None on both sides, condition unchanged (byte-identical).
+        _play_posture = getattr(colony, 'active_play_posture', None) if CASTRUM_PLAYS_ENABLED else None
         if (getattr(colony, 'wood', 0) >= 1
                 and (self._posture(colony) == "FORTIFY"
-                     or getattr(colony, 'at_war', False))
+                     or getattr(colony, 'at_war', False)
+                     or _play_posture == 'turtle')
+                and _play_posture != 'raid'
                 and self._palisade_step(unit, colony)):
             return True
         return False
@@ -6491,7 +6600,9 @@ class SandKingsSimulation:
         not timber: castles are a house's monument and never rot. Raised by a
         REVERENT house (the keeper's favor) OR a durably PROSPEROUS one."""
         mx, my, mz = colony.maw.position
-        r = PALISADE_RING + 1
+        # SPEC_CASTRUM_PLAYS CP2: a called play's layout choice nudges the ring radius (+-1). Off/no
+        # active play -> getattr default 0, r unchanged (byte-identical).
+        r = PALISADE_RING + 1 + (getattr(colony, 'active_play_ring_bonus', 0) if CASTRUM_PLAYS_ENABLED else 0)
         best, best_dist = None, None
         ux, uy, uz = unit.position
         for dx in range(-r, r + 1):
@@ -6524,7 +6635,9 @@ class SandKingsSimulation:
         granary shelters the colony's winter store (see _feed_terrarium). DECISION = builds_granaries trait + policy
         (checked by the caller). Costs 2 food (labor fed). No RNG."""
         mx, my, mz = colony.maw.position
-        r = PALISADE_RING + 1
+        # SPEC_CASTRUM_PLAYS CP2: same ring-radius nudge as _castle_step, so a play's layout choice
+        # governs the whole ring (castle + granary cells), not just half of it.
+        r = PALISADE_RING + 1 + (getattr(colony, 'active_play_ring_bonus', 0) if CASTRUM_PLAYS_ENABLED else 0)
         best, best_dist = None, None
         ux, uy, uz = unit.position
         for dx in range(-r, r + 1):
@@ -8834,15 +8947,17 @@ class SandKingsSimulation:
             # step and the window collapses one step after it opens.
             if getattr(colony, 'pop_state', POP_ACTIVE) == POP_SUCCESSION:
                 continue
-            # SUCCESSION (Phase 3 live form): a Spartan house (high loyalty) with a
+            # SUCCESSION (Phase 10: proto-queen for every house): ANY house with a
             # surviving heir does NOT die outright — it enters a live succession
             # window (_succession_tick advances it). The aspirant holds the ground,
-            # weak and pheromone-only, until it molts into a maw. If no heir
-            # survives, the house falls through to the normal cascade, where the
-            # respawn reclamation fork can still continue the loyal line.
+            # weak and pheromone-only, until it molts into a maw. Loyalty no longer
+            # gates the ATTEMPT (every fallen house gets a warrior's chance); it
+            # still scales success odds and SPARTAN_BOOST sizing on a successful
+            # molt (see _succession_tick/_molt_aspirant). If no heir survives, the
+            # house falls through to the normal cascade (_fail_succession's sibling
+            # path below, or the respawn reclamation fork for total wipeouts).
             if (getattr(self, 'dynamic_population', False)
-                    and getattr(colony, 'pop_state', POP_ACTIVE) != POP_SUCCESSION
-                    and getattr(colony.genome, 'loyalty', 0.0) >= SPARTAN_LOYALTY):
+                    and getattr(colony, 'pop_state', POP_ACTIVE) != POP_SUCCESSION):
                 aspirant = self._select_aspirant(colony)
                 if aspirant is not None:
                     self._begin_succession(colony, aspirant)
@@ -9017,6 +9132,136 @@ class SandKingsSimulation:
                              key=lambda j: self._colony_fitness(contenders[j]) / size.get(j, 1))
                 return contenders[best_j]
         return max(contenders, key=self._colony_fitness)
+
+    # ---- SPEC_CASTRUM_PLAYS (CP1-CP4): the maw as coach ----------------------------------------
+
+    _CASTRUM_POSTURES = ('turtle', 'balanced', 'raid')
+    _CASTRUM_TRIGGERS = ('peace_build', 'war_defend', 'war_offense')
+
+    def _castrum_seed_playbook(self):
+        """CP1/CP4 cold-start: a bounded set of starting plays composed from EXISTING primitives only
+        (ring-radius nudge on the already-shipped castle/granary ring, an existing posture label, a
+        trigger derived from signals the maw already reads). No hand-authored 'good' play — reward_ema
+        starts at 0.0 and is earned entirely by field-testing (CP4)."""
+        plays = []
+        for i in range(CASTRUM_PLAY_LIBRARY_SIZE):
+            plays.append(self._castrum_new_play(
+                f"seed-{i}",
+                ring_bonus=(i % 3) - 1,                       # -1, 0, +1
+                posture=self._CASTRUM_POSTURES[i % 3],
+                trigger_kind=self._CASTRUM_TRIGGERS[i % 3],
+            ))
+        return plays
+
+    def _castrum_new_play(self, play_id, ring_bonus, posture, trigger_kind):
+        return {
+            'id': play_id, 'ring_bonus': ring_bonus, 'posture': posture,
+            'trigger_kind': trigger_kind, 'reward_ema': 0.0, 'calls': 0,
+        }
+
+    def _castrum_mutate_play(self, parent, new_id):
+        """CP4: 'new plays are born, not hand-authored' — a small structural mutation of the current
+        best play (nudge the ring radius, or swap the posture), mirroring SPEC_EVOLUTION's genome
+        mutation. Reuses the sim's own RNG stream (as SPEC_SELECTION's tournament already does);
+        inert (never called) while CASTRUM_PLAYS_ENABLED is off."""
+        ring_bonus = parent['ring_bonus']
+        posture = parent['posture']
+        trigger_kind = parent['trigger_kind']
+        if random.random() < 0.5:
+            ring_bonus = max(-1, min(1, ring_bonus + random.choice((-1, 1))))
+        else:
+            posture = random.choice([p for p in self._CASTRUM_POSTURES if p != posture])
+            trigger_kind = random.choice([t for t in self._CASTRUM_TRIGGERS if t != trigger_kind])
+        return self._castrum_new_play(new_id, ring_bonus, posture, trigger_kind)
+
+    def _castrum_trigger_ok(self, colony, trigger_kind) -> bool:
+        """CP3: the trigger is DERIVED from signals the maw already reads for maw_directive/at_war —
+        never a new authored threshold. aggr's 0.5 split is the directive vector's own natural
+        midpoint (it is emitted in [0,1]), not a tuned magic number. getattr-guarded: an illiterate
+        (non-RL) maw reads as directive-neutral, so 'peace_build' is the only eligible trigger."""
+        at_war = bool(getattr(colony, 'at_war', False))
+        if trigger_kind == 'peace_build':
+            return not at_war
+        directive = getattr(colony, 'maw_directive', None)
+        aggr = float(directive[0]) if directive is not None else 0.5
+        if trigger_kind == 'war_defend':
+            return at_war and aggr <= 0.5
+        if trigger_kind == 'war_offense':
+            return at_war and aggr > 0.5
+        return True
+
+    def _castrum_maybe_anneal(self, playbook) -> None:
+        """CP4: 'a play that never wins a tournament decays out of the bounded library' — mirrors this
+        repo's own memory-annealing convention. A play judged (field-tested at least once per library
+        slot) and still the library's worst gets replaced by a mutation of the library's best."""
+        if len(playbook) < CASTRUM_PLAY_LIBRARY_SIZE:
+            return
+        worst = min(playbook, key=lambda p: (p['reward_ema'], -p['calls']))
+        if worst['calls'] < CASTRUM_PLAY_LIBRARY_SIZE:
+            return  # not yet field-tested enough to judge
+        best = max(playbook, key=lambda p: p['reward_ema'])
+        if worst is best:
+            return
+        idx = playbook.index(worst)
+        playbook[idx] = self._castrum_mutate_play(best, new_id=f"{best['id']}-m{self.step_count}")
+
+    def _castrum_colony_tick(self, colony) -> None:
+        """CP1-CP4 per colony: close out the active play's field test (score the _colony_fitness delta
+        into its reward_ema), then select the next play via a SPEC_SELECTION-style tournament among
+        eligible (trigger-true) plays. The chosen play's ring_bonus/posture become this window's goal
+        for the existing worker-AI step functions (_castle_step/_granary_step/_palisade_step)."""
+        playbook = getattr(colony, 'playbook', None)
+        if not playbook:
+            playbook = self._castrum_seed_playbook()
+            colony.playbook = playbook
+        active_id = getattr(colony, 'active_play_id', None)
+        if active_id is not None:
+            play = next((p for p in playbook if p['id'] == active_id), None)
+            if play is not None:
+                delta = self._colony_fitness(colony) - getattr(colony, 'active_play_fitness0', 0.0)
+                alpha = 1.0 / CASTRUM_PLAY_LIBRARY_SIZE  # smoothing window tied to the bounded library size
+                play['reward_ema'] = (1 - alpha) * play['reward_ema'] + alpha * delta
+                play['calls'] += 1
+                self._castrum_maybe_anneal(playbook)
+        eligible = [p for p in playbook if self._castrum_trigger_ok(colony, p['trigger_kind'])]
+        if not eligible:
+            colony.active_play_id = None
+            return
+        k = min(FITNESS_TOURNAMENT_K, len(eligible))
+        contenders = random.sample(eligible, k)
+        chosen = max(contenders, key=lambda p: p['reward_ema'])
+        colony.active_play_id = chosen['id']
+        colony.active_play_fitness0 = self._colony_fitness(colony)
+        colony.active_play_ring_bonus = chosen['ring_bonus']
+        colony.active_play_posture = chosen['posture']
+
+    def _castrum_nearest_rival_maw(self, colony):
+        """CP2 Increment 2: nearest LIVING rival maw position, regardless of current hostility -- the
+        frontier a 'raid' deployment posture pushes toward ("conduct offense runs from the frontier").
+        Pure read, no RNG; returns None if no other colony is alive."""
+        mx, my, mz = colony.maw.position
+        best, best_d = None, None
+        for other in self.colonies:
+            if other.colony_id == colony.colony_id or not other.is_alive():
+                continue
+            ox, oy, oz = other.maw.position
+            d = abs(ox - mx) + abs(oy - my) + abs(oz - mz)
+            if best_d is None or d < best_d:
+                best, best_d = other.maw.position, d
+        return best
+
+    def _castrum_plays_tick(self) -> None:
+        """CP1-CP4 entrypoint: a coarser cadence than per-step maw_directive (reuses POP_TICK_INTERVAL
+        directly, per the spec's own suggestion, rather than a new authored constant). Gated:
+        CASTRUM_PLAYS_ENABLED default False => returns immediately, zero new RNG draws, byte-identical."""
+        if not CASTRUM_PLAYS_ENABLED:
+            return
+        if self.step_count % POP_TICK_INTERVAL != 0:
+            return
+        for colony in self.colonies:
+            if not colony.maw.alive:
+                continue
+            self._castrum_colony_tick(colony)
 
     def _respawn_colony(self, colony_id: int):
         """Fill a dead colony's slot in place with a fresh arrival (SPEC T6).
@@ -9382,25 +9627,57 @@ class SandKingsSimulation:
                         f" (generation {colony.generation})")
 
     def _fail_succession(self, colony: 'Colony') -> None:
-        """The heir fell during the window: the house is extinguished in disgrace,
-        the slot returns to the normal respawn spine (a fresh house arrives)."""
-        self._log_event(f"House {self._house_name(colony)} is extinguished — its last heir"
-                        f" fell, the line ends in disgrace")
-        for u in colony.units:
-            self.world.set_voxel(*u.position, VoxelType.CORPSE)
-        colony.units.clear()
-        colony.pop_state = POP_ACTIVE              # slot rejoins the respawn spine
-        self.pheromones.trails[:, :, :, colony.colony_id, :] = 0.0
-        self.world.ownership[self.world.ownership == colony.colony_id] = -1
-        self._diplomacy().clear_slot(colony.colony_id, self.step_count)
-        self.pending_respawns[colony.colony_id] = self.step_count + RESPAWN_DELAY
+        """The heir fell during the window: the house is extinguished for good — no
+        guaranteed replacement arrives. Its surviving caste (honor guard + any
+        revolt-freed siblings still in colony.units) is subjugated by a living
+        rival — the house's own war target if it has one, else the nearest living
+        colony — rather than corpsed. Only if NO living colony exists at all do
+        survivors fall back to today's corpse behavior (nothing to subjugate them
+        to). The slot itself goes permanently POP_DORMANT via _deactivate_slot;
+        it only ever refills through _population_tick's ordinary fill-in/budding
+        odds, never a guaranteed timer."""
+        cid = colony.colony_id
+        d = self._diplomacy()
+        target_id = d.war_target.get(cid)
+        captor = self._colony_by_id(target_id) if target_id is not None else None
+        if captor is None or not captor.is_alive():
+            mx, my, _ = colony.maw.position
+            captor = self._disposition_nearest(mx, my)
+        survivors = list(colony.units)
+        if captor is not None:
+            for u in survivors:
+                u.colony_id = captor.colony_id
+                u.laboring_for = -1
+                u.health = CAPTURE_HEALTH
+                u.defiance = 0.0
+                colony.units.remove(u)
+                captor.units.append(u)
+            self._kin_epoch = getattr(self, '_kin_epoch', 0) + 1
+            self._log_event(f"House {self._house_name(colony)} is extinguished — its last"
+                            f" heir fell; its caste is subjugated by House"
+                            f" {self._house_name(captor)} and the line ends")
+        else:
+            for u in survivors:
+                self.world.set_voxel(*u.position, VoxelType.CORPSE)
+            colony.units.clear()
+            self._log_event(f"House {self._house_name(colony)} is extinguished — its last"
+                            f" heir fell, the line ends with no rival left to claim its caste")
+        self._deactivate_slot(cid)
 
     def _deactivate_slot(self, cid: int) -> None:
         """Slot-scrub choke point: clear all per-colony state for a given slot.
 
         This is the unified clearance used by later phases for DORMANT/founding
-        transitions. Phase 0 defines it but does NOT wire it (legacy respawn
-        keeps the folk-memory shadow). See SPEC_POPULATION §3.1-§3.2.
+        transitions. Still uncalled from sim/ as of this change — legacy respawn
+        keeps the folk-memory shadow; the first Phase-7+ caller inherits this
+        contract. See SPEC_POPULATION §3.1-§3.2 for the full 23-surface scrub
+        inventory (SLOT_SCRUB_SURFACES) this method implements, and POP-6
+        (tests/test_population.py) for the checklist-enforcement guard that
+        fails when a new per-colony field ships without a scrub decision.
+
+        Guarantee (post-condition): not colony.is_alive(); no colony's
+        overlord_of contains cid; no colony has tributary_to == cid; no live
+        wage_contracts entry names cid; no beast has owner == cid.
         """
         # Require
         colony = self._colony_by_id(cid)
@@ -9435,6 +9712,7 @@ class SandKingsSimulation:
                 if getattr(unit, 'laboring_for', -1) == cid:
                     unit.laboring_for = -1
                     unit.defiance = 0.0
+                    unit.wage_ratio = 0.0
                 if getattr(unit, 'gift_to', -1) == cid:
                     unit.gift_to = -1
 
@@ -9442,6 +9720,56 @@ class SandKingsSimulation:
         if hasattr(self, 'monitors'):        self.monitors.pop(cid, None)
         if hasattr(self, 'learners'):        self.learners.pop(cid, None)
         if hasattr(self, 'pending_respawns'): self.pending_respawns.pop(cid, None)
+
+        # (15) SPEC_SUZERAIN: cid's own tributary/overlord state
+        colony.tributary_to = -1
+        colony.overlord_of = set()
+        colony.overlord_grudge = 0.0
+
+        # (16) SPEC_SUZERAIN: reciprocal inbound links on OTHER colonies pointing at cid — must run
+        # before (17) bumps the epoch, so hostile()'s Pax map doesn't re-cache a stale mapping.
+        for other in self.colonies:
+            if other.colony_id == cid:
+                continue
+            s = getattr(other, 'overlord_of', None)
+            if s:
+                s.discard(cid)
+            if getattr(other, 'tributary_to', -1) == cid:
+                other.tributary_to = -1
+                other.overlord_grudge = 0.0
+
+        # (17) SPEC_SUZERAIN: bump the epoch cache AFTER (15)/(16) mutate the vassal graph
+        self._bump_suzerain_epoch()
+
+        # (18) SPEC_REPRESSION: cid's own subjugation memory (a distinct event from revolt/dissolution,
+        # which RR3 says survives — the slot itself is going away, not just the order)
+        colony.subjugation_memory = 0.0
+
+        # (19) SPEC_WAGES: close every wage contract naming cid, refund escrow to a surviving buyer.
+        # Must run BEFORE (12) colony.units.clear() and BEFORE (23) maw.alive=False — _revert_labor
+        # resolves the seller by id and walks seller.units; the escrow check reads buyer.is_alive().
+        for contract in list(self._wage_contracts()):
+            if not contract['alive']:
+                continue
+            if contract['buyer_id'] != cid and contract['seller_id'] != cid:
+                continue
+            self._revert_labor(contract)
+            buyer = self._colony_by_id(contract['buyer_id'])
+            if buyer is not None and buyer.colony_id != cid and buyer.is_alive():
+                buyer.currency = getattr(buyer, 'currency', 0.0) + contract['escrow']
+            contract['escrow'] = 0.0
+            contract['alive'] = False
+
+        # (20) SPEC_DOMESTICATION: beasts owned by cid go feral
+        for beast in self._fauna():
+            if getattr(beast, 'owner', -1) == cid:
+                beast.owner = -1
+                beast._starve = 0
+
+        # (21,22) SPEC_MADNESS / SPEC_FLOOD_REFUGEE: cid's own accumulators
+        colony.madness = 0.0
+        colony.mad = False
+        colony.refugee_until = 0
 
         # (12) this slot's own units vanish
         colony.units.clear()
@@ -9451,6 +9779,29 @@ class SandKingsSimulation:
         colony.agitation = 0.0
         colony.confidence = 0.5
 
+        # (24) territory cache -> fresh-placeholder shape (dead state today — set once at construction,
+        # never read elsewhere — but a stale claimed-voxel set is still per-colony leakage)
+        colony.territory = {colony.maw.position}
+
+        # (25) at_war -> False immediately. Self-heals next tick anyway (recomputed from war_target,
+        # already cleared above), but a scrubbed slot should never read stale True in the meantime.
+        colony.at_war = False
+
+        # (26) SPEC_CASTRUM_PLAYS: a scrubbed slot's playbook/active-play state never leaks into a
+        # refounded house — the new occupant seeds a fresh playbook cold-start on first tick. Posture/
+        # ring-bonus are read unconditionally by the worker-AI dispatch (not gated on active_play_id),
+        # so they must scrub too, or a refounded house would inherit the OLD occupant's deployment goal
+        # for one tick before the new playbook seeds.
+        colony.playbook = None
+        colony.active_play_id = None
+        colony.active_play_posture = None
+        colony.active_play_ring_bonus = 0
+
+        # (23) slot liveness: make a deactivated slot byte-shaped like a _pad_dormant_slots placeholder,
+        # so the self-heal paths gated on is_alive() (tribute, tame upkeep, wage suspend-close) treat a
+        # dormant slot as gone rather than as a silent zombie that still gets processed each tick.
+        colony.maw.alive = False
+
         # state + kin cache
         colony.pop_state = POP_DORMANT
         self._kin_epoch = getattr(self, '_kin_epoch', 0) + 1   # 14
@@ -9458,6 +9809,10 @@ class SandKingsSimulation:
         # Assert (Guarantee)
         assert not (self.world.ownership == cid).any()
         assert not self.pheromones.trails[:, :, :, cid, :].any()
+        assert not colony.is_alive()
+        assert not any(getattr(b, 'owner', -1) == cid for b in self._fauna())
+        assert not any(c['alive'] and (c['buyer_id'] == cid or c['seller_id'] == cid)
+                        for c in self._wage_contracts())
 
     def _unit_label(self, unit: SandKing) -> str:
         """Display identity for decision logs and rosters."""
@@ -9811,20 +10166,30 @@ class SandKingsSimulation:
                             self.world.get_voxel(*flee_pos) == VoxelType.AIR):
                         unit.move(flee_pos)
             else:
-                # Survey: long-range food intel for the colony
+                # Survey: long-range food intel for the colony (unchanged regardless of deployment posture)
                 found = self._find_food_target(unit.position,
                                                colony.genome.foraging_range * 2)
                 if found is not None and found not in colony.known_food:
                     colony.known_food.append(found)
                     del colony.known_food[:-KNOWN_FOOD_CAP]
-                # Fast wander through open air (scouts do not tunnel)
-                for _ in range(2):
-                    ux, uy, uz = unit.position
-                    direction = random.choice([(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)])
-                    new_pos = (ux + direction[0], uy + direction[1], uz + direction[2])
-                    if (self.world.in_bounds(*new_pos) and
-                            self.world.get_voxel(*new_pos) == VoxelType.AIR):
-                        unit.move(new_pos)
+                # SPEC_CASTRUM_PLAYS CP2 Increment 2: 'raid' ranges scouts toward the frontier (the
+                # nearest rival's maw) instead of random wander; 'turtle' holds scouts near the ring (no
+                # long-range wander this step). Off (either gate) -> None, both branches skipped, the
+                # original unconditional random wander below is unchanged (byte-identical).
+                _deploy_posture = (getattr(colony, 'active_play_posture', None)
+                                   if (CASTRUM_PLAYS_ENABLED and CASTRUM_DEPLOYMENT_ENABLED) else None)
+                _frontier = self._castrum_nearest_rival_maw(colony) if _deploy_posture == 'raid' else None
+                if _frontier is not None:
+                    self._step_toward(unit, _frontier, colony)
+                elif _deploy_posture != 'turtle':
+                    # Fast wander through open air (scouts do not tunnel)
+                    for _ in range(2):
+                        ux, uy, uz = unit.position
+                        direction = random.choice([(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)])
+                        new_pos = (ux + direction[0], uy + direction[1], uz + direction[2])
+                        if (self.world.in_bounds(*new_pos) and
+                                self.world.get_voxel(*new_pos) == VoxelType.AIR):
+                            unit.move(new_pos)
 
         # Soldiers: NEURAL AI or RULE-BASED
         elif unit.unit_type == UnitType.SOLDIER:
@@ -10016,15 +10381,25 @@ class SandKingsSimulation:
                         if dist < maw_dist:
                             maw_dist, closest_maw = dist, enemy_colony.maw
 
+                    # SPEC_CASTRUM_PLAYS CP2 Increment 2: a called play's deployment posture governs an
+                    # otherwise-idle soldier's default position -- 'turtle' garrisons the ring, 'raid'
+                    # pushes toward the nearest rival's maw -- independent of the RL-learned FORTIFY
+                    # posture. Off (either gate) -> None, elif chain unchanged (byte-identical).
+                    _deploy_posture = (getattr(colony, 'active_play_posture', None)
+                                       if (CASTRUM_PLAYS_ENABLED and CASTRUM_DEPLOYMENT_ENABLED) else None)
                     if closest_maw is not None and random.random() < self._aggression_eff(colony):
                         if not self._step_toward(unit, closest_maw.position, colony):
                             pass  # boxed in this step; siege pressure resumes next step
+                    elif _deploy_posture == 'turtle':
+                        self._step_toward(unit, colony.maw.position, colony)
                     # FORTIFY posture: guard the maw and fields (T26)
                     elif (self._posture(colony) == "FORTIFY"
                           and (abs(colony.maw.position[0] - x)
                                + abs(colony.maw.position[1] - y)
                                + abs(colony.maw.position[2] - z)) > FARM_RADIUS + 2):
                         self._step_toward(unit, colony.maw.position, colony)
+                    elif _deploy_posture == 'raid' and self._castrum_nearest_rival_maw(colony) is not None:
+                        self._step_toward(unit, self._castrum_nearest_rival_maw(colony), colony)
                     # Random patrol if nothing in range
                     elif random.random() < 0.3:
                         direction = random.choice([(1,0,0), (-1,0,0), (0,1,0), (0,-1,0), (0,0,1), (0,0,-1)])
@@ -10744,6 +11119,20 @@ def main():
     globals()['AFFORDANCES_ENABLED'] = True
     print("[EVO] affordances live — a house scorches, stockpiles, or herds by temperament (genome liability x "
           "policy), not by a hand-tuned rule; expression evolves")
+
+    # Castrum Plays are BASELINE — always on from the entrypoint, no flag (SPEC_CASTRUM_PLAYS). Module
+    # global only; default False keeps the battery byte-identical. The maw calls from a bounded, evolving
+    # playbook of fortification-layout + posture plays, field-tested and reused by a fitness-tournament
+    # over each play's own reward_ema — not a hand-scripted tactics tree.
+    globals()['CASTRUM_PLAYS_ENABLED'] = True
+    print("[EVO] the maw calls plays — a living playbook of castrum layouts and postures, field-tested "
+          "and reused by how well each one actually paid off")
+
+    # Castrum Plays Increment 2 (per-caste deployment) is BASELINE — always on from the entrypoint, no
+    # flag. Module global only; default False keeps the battery byte-identical.
+    globals()['CASTRUM_DEPLOYMENT_ENABLED'] = True
+    print("[EVO] the playbook reaches the ranks — a turtle play garrisons soldiers on the ring and holds "
+          "scouts close; a raid play sends both toward the nearest rival's maw")
 
     # The Tongue is BASELINE — non-optional (SPEC_TONGUE). Module global only; default False keeps the battery byte-
     # identical. An ADDITIVE masked mind: colonies learn their world + language by masked-token prediction;

@@ -1,6 +1,6 @@
 # SPEC — Affordances: heritable behavioral repertoire ("evolution proper", Phase 2)
 
-Status: IN PROGRESS (Evolution Proper arc, Phase 2 — the heritable behavioral repertoire). Baseline-ON, no CLI flag
+Status: IMPLEMENTED (Evolution Proper arc, Phase 2 — the heritable behavioral repertoire). Baseline-ON, no CLI flag
 (entrypoint-unconditional). Depends on the SEMIPERMEABLE `soft_gate` primitive (`sandkings.py:897`); realizes decision
 D1 (`docs/decisions/2026-07-15-emergence-over-rules-affordances.md`, 2026-07-15). Reads and is selected on by the
 Phase-1 fitness signal (SPEC_SELECTION) — both hook the same `_respawn_colony` / genome seam.

@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import numpy as np  # noqa: E402
 from sandkings import SandKingsSimulation, VoxelType, KEEPER_FAUNA  # noqa: E402
-from dashboard import build_grid, build_voxels  # noqa: E402
+from dashboard import build_grid, build_voxels, build_voxel_mesh  # noqa: E402
 
 
 def _sim(steps=3):
@@ -139,6 +139,54 @@ def test_volume_mode_emits_every_solid_layer():
     surf = build_voxels(s, surface=True)
     assert vol["n"] > exposed["n"], "the full volume has more voxels than just the exposed shell"
     assert vol["n"] > surf["n"], "and far more than the one-per-column surface skin"
+
+
+def test_voxel_mesh_merges_a_uniform_block_into_one_quad():
+    """SPEC_DASHBOARD DB16: build_voxel_mesh greedy-merges adjacent same-type solid faces --
+    a large uniform block's bottom face collapses to a SINGLE quad covering the whole footprint,
+    not one quad per voxel."""
+    s = _sim()
+    from sandkings import VoxelType
+    s.world.voxels[10:30, 10:30, 0:5] = VoxelType.STONE.value
+    mesh = build_voxel_mesh(s)
+    stone = VoxelType.STONE.value
+    big = [q for q in mesh["quads"]
+           if q["ty"] == stone and q["axis"] == "z" and q["sign"] == "-" and q["coord"] == 0]
+    assert len(big) == 1, "the 20x20 uniform floor merges into exactly one quad"
+    assert big[0]["uw"] == 20 and big[0]["vh"] == 20, "the merged quad spans the full block footprint"
+
+
+def test_voxel_mesh_quads_never_span_two_types():
+    """Every merged quad is typed by a single voxel type -- greedy merging must stop at a type
+    boundary, never blend two different materials into one quad."""
+    s = _sim()
+    mesh = build_voxel_mesh(s)
+    assert mesh["n"] > 0, "a generated world has some exposed geometry to mesh"
+    valid = {v.value for v in __import__("sandkings").VoxelType}
+    assert all(q["ty"] in valid for q in mesh["quads"]), "every quad's type is a real voxel type"
+    assert all(q["uw"] > 0 and q["vh"] > 0 for q in mesh["quads"]), "no degenerate zero-area quads"
+
+
+def test_voxel_mesh_layers_are_disjoint_and_cover_the_shell():
+    """Every quad is exactly one of the three geometry layers, and the above_ground layer's
+    footprint matches one quad per column-worth of area for a flat region (the sky-facing cap),
+    distinct from ground_solid (walls/undersides/underground ceilings) and opening (tunnel floors)."""
+    s = _sim()
+    mesh = build_voxel_mesh(s)
+    layers = {q["layer"] for q in mesh["quads"]}
+    assert layers <= {"ground_solid", "above_ground", "opening"}, "no unexpected layer names"
+    # above_ground quads are always the TOP face of the topmost solid in their column: sign '+'
+    assert all(q["sign"] == "+" for q in mesh["quads"] if q["layer"] == "above_ground")
+
+
+def test_voxel_mesh_peel_reveals_fewer_quads_above_cut():
+    """zmax peels the top layers for the mesh endpoint too, mirroring DB13's build_voxels(zmax)."""
+    s = _sim()
+    full = build_voxel_mesh(s)
+    peeled = build_voxel_mesh(s, zmax=5)
+    assert peeled["zmax"] == 5 and full["zmax"] == s.world.depth - 1
+    assert all(q["coord"] <= 6 for q in peeled["quads"] if q["axis"] == "z"), \
+        "no z-plane quad above the cut (+1 for the cap-above-voxel convention)"
 
 
 def test_break_block_clears_and_spares_bedrock():

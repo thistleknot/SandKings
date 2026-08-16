@@ -73,7 +73,7 @@ track = Standings()
 st1 = track.update(cur["colonies"])
 print("\n=== AGE 1 (graph run) ===")
 t0 = time.time()
-saga1 = sg.build_saga(sim, cur, cur, events, standings=st1, thoughts=thoughts)
+saga1, bits1 = sg.build_saga(sim, cur, cur, events, standings=st1, thoughts=thoughts)
 dt1 = time.time() - t0
 print(f"(wall {dt1:.1f}s)\n" + (saga1 or "(None — fail-soft)"))
 
@@ -88,10 +88,14 @@ st2 = track.update(cur2["colonies"])
 events2 = ["Dun-Mor fell", "Sel-Ith rose to hegemon over the terrarium"]
 print("\n=== AGE 2 (graph run, continued from AGE 1 + standings movement) ===")
 t0 = time.time()
-saga2 = sg.build_saga(sim, cur, cur2, events2, standings=st2, thoughts="Sel-Ith: grow, hold; Vex-Karn: war, hunt",
-                      prev_saga=saga1 or "")
+saga2, bits2 = sg.build_saga(sim, cur, cur2, events2, standings=st2,
+                             thoughts="Sel-Ith: grow, hold; Vex-Karn: war, hunt",
+                             prev_saga=saga1 or "", prev_digest_bits=bits1)
 dt2 = time.time() - t0
 print(f"(wall {dt2:.1f}s)\n" + (saga2 or "(None — fail-soft)"))
 print(f"\nfull graph wall time (age): {dt2:.1f}s  fits ~90s interval:", "YES" if dt2 <= 90 else "NO")
 print("continuity check: does AGE 2 open on Sel-Ith's rise / Dun-Mor's fall and carry the thread? (eyeball ^)")
+unchanged = [hid for hid, b in bits2.items() if bits1.get(hid) == b]
+print(f"digest-diff check: {len(unchanged)} house(s) unchanged AGE1->AGE2 (expect Vex-Karn, untouched by the "
+      f"scripted AGE2 edits) -> should render as terse 'unchanged' lines, not repeated full sentences")
 sys.exit(0 if (saga1 and saga2) else 1)

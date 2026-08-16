@@ -242,8 +242,8 @@ class StoryLog:
             try:
                 import saga_graph
                 events = [e for r in rows for e in (r.get("events") or [])]
-                text = saga_graph.build_saga(sim, rows[0], rows[-1], events, standings=st, host=self.host,
-                                             prev_saga=self._last_saga)
+                text, _bits = saga_graph.build_saga(sim, rows[0], rows[-1], events, standings=st, host=self.host,
+                                                    prev_saga=self._last_saga)
             except Exception:
                 text = None
         try:

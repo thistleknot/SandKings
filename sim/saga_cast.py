@@ -5,6 +5,7 @@ viewer run identically without it. Pure reads only (story_log.snapshot consumes 
 perturbs the simulation.
 """
 import json
+import re
 import threading
 import time
 import urllib.request
@@ -13,6 +14,13 @@ DEFAULT_MODEL = "qwen3.5-oc:4b"       # fast NON-thinking 4b (~14s/call, richer 
 #   thinking-256k 4b/9b variants run >120s (huge think pass) and would freeze the live tick — avoid those. Fail-soft.
 DEFAULT_HOST = "127.0.0.1:11434"
 _STOP_SIGNS = ("<think>", "</think>")
+# SPEC_SAGA_HARNESS SH6 follow-up (2026-07-26, user report): the fallback path had NO purple-prose/filler
+# scrub at all (unlike saga_graph._scrub) — belt-and-suspenders mirror of saga_graph.py's own
+# _FILLER_CLAUSE_RE, kept duplicated (not imported) since saga_graph pulls langgraph and this module must
+# stay dependency-free (SH1's fail-soft boundary).
+_FILLER_CLAUSE_RE = re.compile(
+    r"\s*\bwithout\s+(?:any\s+)?(?:hesitation|delay|pause|further\s+\w+)"
+    r"(?:\s+(?:or|nor)\s+(?:\w+\s+)?(?:hesitation|delay|pause))?\b", re.IGNORECASE)
 
 
 def standings(rec):
@@ -71,10 +79,13 @@ def delta(prev, cur):
     return ev
 
 
-def narrate(host, model, prev, cur, events, thoughts="", movement=None):
+def narrate(host, model, prev, cur, events, thoughts="", movement=None, prev_saga=""):
     """Return 2-4 sentences calling the ROLLING WINDOW between BEFORE and NOW, or '' on any failure (fail-soft).
     The LLM is shown both states, a ranked standings-movement table (SL5), and deciphers the movement — who
-    leads, who is rising, who is falling. `movement` is a `standings.Standings.update` result."""
+    leads, who is rising, who is falling. `movement` is a `standings.Standings.update` result. `prev_saga` (the
+    last age's text, from EITHER this function or the graph path) threads the same continuity instruction
+    saga_graph._chronicler_node uses, so a silent graph failure doesn't degrade to a memory-less fallback that
+    repeats itself across ages."""
     wx = ", ".join(cur.get("weather", [])) or "clear skies"
     cond = (f"weather: {wx}; water {int(cur.get('water', 0.6) * 100)}%"
             + ("; DROUGHT (the keeper withholds)" if cur.get("drought") else "")
@@ -85,6 +96,9 @@ def narrate(host, model, prev, cur, events, thoughts="", movement=None):
         tbl = format_standings(cur.get("colonies", []), movement)
         if tbl:
             board = ("STANDINGS (▲ rising / ▼ falling / – steady this age):\n" + tbl + "\n")
+    prev_age = (prev_saga or "").strip()
+    cont = (f"THE PREVIOUS AGE (do NOT restate it — write what has CHANGED since):\n{prev_age}\n\n"
+            if prev_age else "")
     prompt = (
         "You chronicle the AGES of a MEDIEVAL terrarium of sentient insectoid colonies — ant-hives with kings, "
         "priests, catapults, tunnels, granaries, water and weather and tech (irrigation, gunpowder). They live out "
@@ -94,7 +108,11 @@ def narrate(host, model, prev, cur, events, thoughts="", movement=None):
         "Discuss EVERYTHING salient this age — the balance of power (who gained ground, who is falling), the battles, "
         "the WEATHER and WATER and DROUGHT, artifacts unearthed, creature encounters, contracts and truces, the "
         "keeper's WRATH and any madness, births and deaths, discoveries — anything the data shows. 3-5 grim, vivid "
-        "sentences. Name the houses; ground it in the tank (sand, tunnels, the maw). No lists.\n\n"
+        "sentences. Name the houses; ground it in the tank (sand, tunnels, the maw). No lists. No adjective "
+        "stacking, no purple metaphors. No empty filler transitions narrating your OWN prose choices — never "
+        "write 'without hesitation', 'without further ado', 'without metaphorical delay', or any variant. State "
+        "the action; do not comment on how you are stating it.\n\n"
+        f"{cont}"
         f"THE AGE: Year {cur.get('year')}, {cur.get('season')} season, steps {prev.get('step')}->{cur.get('step')}.\n"
         f"CONDITIONS: {cond}.\n"
         f"{board}"
@@ -114,6 +132,8 @@ def narrate(host, model, prev, cur, events, thoughts="", movement=None):
     for s in _STOP_SIGNS:                       # strip <think> from reasoning models
         if s in txt:
             txt = txt.split(s)[-1] if s == "</think>" else txt.split(s)[0]
+    txt = _FILLER_CLAUSE_RE.sub("", txt)         # belt-and-suspenders: the model won't reliably self-apply this
+    txt = re.sub(r"\s{2,}", " ", txt).replace(" ,", ",").replace(" .", ".")
     return txt.strip()
 
 
@@ -132,6 +152,7 @@ class CasterThread(threading.Thread):
         self._prev = None
         self._stop = False
         self._last_saga = ""                  # SPEC_SAGA_HARNESS: previous age's chronicle -> continuity
+        self._last_digest_bits = {}           # previous age's per-house digest bits -> fact-level diff continuity
         from standings import Standings        # SL5: quantitative rank + momentum for the live prompt
         self._standings = Standings()
 
@@ -197,13 +218,18 @@ class CasterThread(threading.Thread):
                 text = None
                 try:
                     import saga_graph
-                    text = saga_graph.build_saga(self.sim, self._prev, cur, events, standings=st,
-                                                 thoughts=thoughts, host=self.host, prev_saga=self._last_saga)
+                    text, bits = saga_graph.build_saga(self.sim, self._prev, cur, events, standings=st,
+                                                       thoughts=thoughts, host=self.host,
+                                                       prev_saga=self._last_saga,
+                                                       prev_digest_bits=self._last_digest_bits)
+                    if text:
+                        self._last_digest_bits = bits    # fact-level diff continuity for next age
                 except Exception as e:
                     print(f"[caster] graph saga failed ({type(e).__name__}: {e}); falling back to single call")
                     text = None
                 if not text:
-                    text = narrate(self.host, self.model, self._prev, cur, events, thoughts, movement=st)
+                    text = narrate(self.host, self.model, self._prev, cur, events, thoughts, movement=st,
+                                   prev_saga=self._last_saga)
                 if text:
                     self.out.append((cur.get("step"), cur.get("year"), cur.get("season"), text))
                     self._last_saga = text                        # thread continuity into the next age

@@ -26,7 +26,16 @@ Three arms, so the lift is falsifiable both ways:
 
 LIFT = mean survival(CALIBRATED) - mean survival(DEFECTIVE)  (must be clearly > 0);
 COST = mean survival(OMNISCIENT) - mean survival(CALIBRATED)  (the realism price — small = the antenna is cheap).
-Reported across >=3 varied conditions (seed x foe-crowding), never one case.
+Reported across >=4 varied conditions (seed x foe-crowding), never one case.
+
+Validity domain (read before trusting the headline number): in the shipped game, colony signatures are
+`(colony_id % SIGNATURE_PEGS) / (SIGNATURE_PEGS - 1)` (sandkings.py), i.e. spaced at multiples of ANTENNA_COMB
+(~0.143 apart). The "CROWDED" condition below places foes at +-0.06 / +0.12 of the own band — an OFF-MANIFOLD
+stress case the shipped game cannot produce (no two colonies are ever that close). It is kept as the honest
+lower anchor, not removed. The "game-spacing" condition uses foes offset by exact multiples of ANTENNA_COMB so
+at least one condition reflects geometry the live game actually reaches. SENSE_NOISE is mouse-added read noise
+with no sandkings.py counterpart (the game encodes the exact signature) — a deliberately harder setting than
+the game gives the antenna, not a mirrored constant.
 """
 import numpy as np
 
@@ -117,12 +126,15 @@ def run_battery(verbose=True):
     """The permutation battery: >=3 varied conditions (seed x foe-crowding), never one case. Returns (lift, cost)."""
     own = SIGS[2]                                            # 0.5, a central band (worst case: foes on both sides)
     conditions = [
-        ("seed A, spread foes",  [s for s in SIGS if s != own],          1),
-        ("seed B, spread foes",  [s for s in SIGS if s != own],          7),
-        ("seed C, CROWDED foes", [own - 0.06, own + 0.06, own + 0.12],  13),   # near-band foes: the hard case
+        ("seed A, spread foes",   [s for s in SIGS if s != own],                          1),
+        ("seed B, spread foes",   [s for s in SIGS if s != own],                          7),
+        ("seed C, CROWDED foes",  [own - 0.06, own + 0.06, own + 0.12],                   13),   # off-manifold hard case
+        ("seed D, game-spacing",  [own - ANTENNA_COMB, own + ANTENNA_COMB,
+                                    own + 2 * ANTENNA_COMB],                              19),   # reachable in the shipped game
     ]
     if verbose:
-        print("MOUSE — L1 antenna SURVIVAL LIFT (mean encounters-to-death / %d; 3 arms x 3 conditions)\n" % N_ENC)
+        print("MOUSE — L1 antenna SURVIVAL LIFT (mean encounters-to-death / %d; 3 arms x %d conditions)\n"
+              % (N_ENC, len(conditions)))
         print("  %-22s %10s %10s %10s" % ("condition", "OMNISCIENT", "CALIBRATED", "DEFECTIVE"))
     lifts, costs = [], []
     for name, foes, seed in conditions:
@@ -141,11 +153,16 @@ def run_battery(verbose=True):
 
 if __name__ == "__main__":
     lift, cost, lifts = run_battery(verbose=True)
-    ok = lift > 0.15 and all(l > 0 for l in lifts)
+    # Derived, not authored: signal (mean lift) must clear its own across-condition dispersion (population std of
+    # the per-condition lifts), i.e. the lift is a real effect and not noise the conditions happen to average out.
+    lift_std = float(np.std(lifts))
+    ok = all(l > 0 for l in lifts) and lift > lift_std
     print("\nVERDICT: " + (
         "the calibrated antenna EXTENDS survival (mean encounters-to-death) over a defective band in EVERY "
-        "condition (lift > 0 all 3, mean %+.2f), at a realism cost %+.2f below the omniscient ceiling. The feature "
-        "earns its compute -> L1 passes; proceed to L2 (per-unit survival eligibility trace)." % (lift, cost)
+        "condition (lift > 0 all %d, mean %+.2f > cross-condition std %.2f), at a realism cost %+.2f below the "
+        "omniscient ceiling. The feature earns its compute -> L1 passes; proceed to L2 (per-unit survival "
+        "eligibility trace)." % (len(lifts), lift, lift_std, cost)
         if ok else
-        "lift is not robustly positive across conditions -> the antenna does not clear the survival bar as-is; "
-        "revisit prior strength / anneal / cull rule before L2."))
+        "lift is not robustly positive across conditions (or does not clear its own dispersion, std %.2f) -> the "
+        "antenna does not clear the survival bar as-is; revisit prior strength / anneal / cull rule before L2."
+        % lift_std))

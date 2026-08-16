@@ -1,6 +1,6 @@
 # SPEC — Wage vs Whip: diffuse resistance and the durable soft order
 
-Status: IN PROGRESS (Repression & Resistance arc, Phase 6). Baseline-ON, opt-out `--no-diffuse-resistance`.
+Status: IMPLEMENTED (Repression & Resistance arc, Phase 6). Baseline-ON, non-optional (no disable flag).
 Extends SPEC_REPRESSION (modulates the two-sided tribute loop). Depends on Phase 5 (the repression dynamics it
 shapes).
 

@@ -6,7 +6,7 @@ uses, worker AI v2, and the colony posture learner in `sandkings.py`
 (+ `colony_learner.py`). T-numbers are shared with
 SPEC_TERRARIUM_LIVENESS.md; this file owns **T16+**. Viewer surface:
 SPEC_LIVE_VIEW.md R22–R24. Anchors: SPEC_HIVE_MONITOR.md M10.
-Status: draft → implement → reconcile (log at bottom).
+Status: implemented → reconciled (log at bottom).
 
 ## 1. Defect being corrected
 
