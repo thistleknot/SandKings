@@ -243,3 +243,10 @@ Framsticks55.zip
 
 # spec gate escape hatch (local only)
 .spec/BYPASS
+
+# Vendor assets (Kenney roguelike RPG pack)
+kenney_roguelike-rpg-pack.zip
+kenney_roguelike-rpg-pack/
+
+# Spec-gate tool state
+.spec/
