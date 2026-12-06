@@ -102,6 +102,15 @@ CRAFTED_EFFECTS = {        # crafted item -> per-soldier spawn effect / tech gra
     'bastion':   {'defense': 10},
     'cannon':    {'tech': 'catapult'},  # a copper-pipe cannon IS a siege engine
 }
+
+# Native Zerg/DF-inspired tool recipes (SPEC_MAW_BRAINS_DF T8): crafted from colony
+# ore/wood/bone stores at a TOOL_GLAND workshop or equipped onto UnitItems.
+NATIVE_TOOL_RECIPES = {
+    'pick':   {'copper': 1, 'wood': 1},
+    'axe':    {'copper': 1, 'wood': 1},
+    'bucket': {'wood': 1},
+    'spear':  {'wood': 1, 'bone': 1},
+}
 # tacks are NOT crafted - the hand scatters them as loose CALTROPS (area denial);
 # they persist and can be repositioned (units crossing them are pricked)
 CALTROP_COUNT = 10           # caltrops scattered per keeper_material('tacks')
