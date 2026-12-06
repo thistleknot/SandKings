@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Tuple
 LABOR_ROLES: Tuple[str, ...] = (
     "mining",
     "masonry",
+    "woodcutting",
     "operate_pump",
     "haul_water",
     "farming",
@@ -45,6 +46,7 @@ DISPOSITION_KEYS: Tuple[str, ...] = (
 _LABOR_TO_PREF = {
     "mining": "mining",
     "masonry": "mining",
+    "woodcutting": "outdoors",
     "operate_pump": "waterworks",
     "haul_water": "waterworks",
     "farming": "outdoors",
@@ -55,6 +57,7 @@ _LABOR_TO_PREF = {
 
 _ITEM_LABOR_BONUS = {
     "pick": {"mining": 0.45, "masonry": 0.20},
+    "axe": {"woodcutting": 0.50, "foraging": 0.15},
     "bucket": {"haul_water": 0.45, "operate_pump": 0.25},
     "spear": {"combat": 0.50},
     "rations": {"foraging": 0.15, "farming": 0.15},

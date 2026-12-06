@@ -90,6 +90,7 @@ def _default_facet_labor_matrix() -> np.ndarray:
     w[pref_idx["waterworks"], LABOR_ROLES.index("haul_water")] = 0.6
     w[pref_idx["outdoors"], LABOR_ROLES.index("farming")] = 0.5
     w[pref_idx["outdoors"], LABOR_ROLES.index("foraging")] = 0.5
+    w[pref_idx["outdoors"], LABOR_ROLES.index("woodcutting")] = 0.5
     w[pref_idx["combat"], LABOR_ROLES.index("combat")] = 0.8
     w[pref_idx["solitary"], LABOR_ROLES.index("crafting")] = 0.5
     # 4. Disposition alignment

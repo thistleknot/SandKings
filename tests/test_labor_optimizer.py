@@ -12,6 +12,7 @@ if SIM not in sys.path:
     sys.path.insert(0, SIM)
 
 import labor_optimizer as lo
+import tech
 import unit_facets as uf
 
 
@@ -73,6 +74,25 @@ class TestLaborOptimizer(unittest.TestCase):
         rt = uf.UnitFacets.from_dict(u.to_dict())
         self.assertAlmostEqual(rt.skills.get("masonry"), u.skills.get("masonry"))
         self.assertEqual(len(rt.thoughts), 1)
+
+    def test_axe_woodcutting_and_native_recipes(self):
+        self.assertIn("woodcutting", uf.LABOR_ROLES)
+        self.assertIn("axe", tech.NATIVE_TOOL_RECIPES)
+        self.assertIn("pick", tech.NATIVE_TOOL_RECIPES)
+
+        u_chop = uf.UnitFacets()
+        u_chop.skills.practice("woodcutting", 0.85)
+        u_chop.items.add("axe")
+        u_chop.preferences.affinities["outdoors"] = 0.8
+
+        u_mine = uf.UnitFacets()
+        u_mine.skills.practice("mining", 0.85)
+        u_mine.items.add("pick")
+
+        desires = lo.MawDesires(colony_id=0)
+        assign = lo.optimize_labors([u_chop, u_mine], desires)
+        self.assertEqual(assign[0], "woodcutting")
+        self.assertEqual(assign[1], "mining")
 
 
 if __name__ == "__main__":
