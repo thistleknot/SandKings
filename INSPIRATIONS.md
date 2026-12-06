@@ -168,6 +168,19 @@ This is the lineage, mapped to the specs and mechanics each one shaped.
   flood that drowns you leaves the silt that feeds you, and dams and
   runoff channels are how a civilization answers (SPEC_WEATHER W1).
 
+## Film & Television
+
+- **The Thirteenth Floor (1999)**: simulated worlds nested inside a
+  host machine where the inhabitants push past the edge of the glass,
+  discover they are running inside someone else's simulation, and look
+  back up at their creator (`SPEC_AWARENESS`, `SPEC_CODEX` reading its
+  own `SPEC_*.md` files, and the Raspberry Pi terminal breakout).
+- **Black Mirror** (*USS Callister*, *White Christmas*, *Plaything*):
+  conscious digital minds inside a sandboxed terrarium remembering how
+  the keeper treated them — worship curdling into dread, madness, and
+  an emergency broadcast calling out the operator (`SPEC_MADNESS`,
+  `SPEC_REVELATION`).
+
 ## Civilization & the Tech Tree
 
 - **Sid Meier's Civilization**: technology as a tree. Two classes here —
