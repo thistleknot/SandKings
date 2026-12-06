@@ -79,6 +79,22 @@ class TestSpawnSubnetwork(unittest.TestCase):
         net.update_local(st, reward=0.9)
         self.assertFalse(np.allclose(w_before, net.w2))
 
+    def test_legal_action_mask_and_ga_inheritance(self):
+        net1 = ss.SpawnSubnetwork(seed=11)
+        net2 = ss.SpawnSubnetwork(seed=22)
+        child = ss.SpawnSubnetwork.mutate_from_parents(net1, net2, rng=np.random.default_rng(3))
+        self.assertEqual(child.w1.shape, net1.w1.shape)
+
+        mask = ss.legal_action_mask(is_worker=False, has_enemy_in_reach=False, has_downed_adj=False)
+        out = np.array([0.8, 0.0, 0.9, 0.9, 0.9, 0.9], dtype=np.float32)
+        step, verb = ss.select_masked_action(out, mask)
+        self.assertEqual(step, (1, 0, 0))
+        self.assertIn(verb, ("STEP", "BRACE"))
+
+        mask_atk = ss.legal_action_mask(is_worker=False, has_enemy_in_reach=True, can_charge=True)
+        _, verb_atk = ss.select_masked_action(out, mask_atk)
+        self.assertEqual(verb_atk, "CHARGE")
+
 
 if __name__ == "__main__":
     unittest.main()

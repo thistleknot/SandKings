@@ -14,6 +14,7 @@ except ImportError:
     LABOR_ROLES = (
         "mining",
         "masonry",
+        "woodcutting",
         "operate_pump",
         "haul_water",
         "farming",
@@ -29,6 +30,16 @@ _TERRAIN_FEAT_DIM = 5     # air, solid, water_depth, food_near, danger_near
 _FACET_SUMMARY_DIM = 4    # skill_for_labor, item_bonus, stress, bravery
 SPAWN_INPUT_DIM = _PHEROMONE_FEAT_DIM + _TERRAIN_FEAT_DIM + len(LABOR_ROLES) + _FACET_SUMMARY_DIM
 SPAWN_OUTPUT_DIM = 6      # [move_dx, move_dy, work_urge, build_urge, forage_urge, combat_urge]
+TACTICAL_VERBS: Tuple[str, ...] = (
+    "STEP",
+    "WORK",
+    "FORAGE",
+    "BUILD",
+    "STRIKE",
+    "CHARGE",
+    "BRACE",
+    "AID_SUBDUE",
+)
 
 
 @dataclass
@@ -175,3 +186,84 @@ class SpawnSubnetwork:
         delta_w2 = np.outer(state.last_hidden, state.last_output) * scale
         self.w2 = np.clip(self.w2 + delta_w2, -2.5, 2.5)
         state.eligibility *= 0.5
+
+    def get_weights(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Return copies of weights for cross-generation GA heritability."""
+        return self.w1.copy(), self.b1.copy(), self.w2.copy(), self.b2.copy()
+
+    def set_weights(self, weights: Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]) -> None:
+        """Load weights (shape-checked) from GA prior."""
+        w1, b1, w2, b2 = weights
+        if w1.shape == self.w1.shape and w2.shape == self.w2.shape:
+            self.w1 = w1.astype(np.float32, copy=True)
+            self.b1 = b1.astype(np.float32, copy=True)
+            self.w2 = w2.astype(np.float32, copy=True)
+            self.b2 = b2.astype(np.float32, copy=True)
+
+    @classmethod
+    def mutate_from_parents(
+        cls,
+        p1: "SpawnSubnetwork",
+        p2: Optional["SpawnSubnetwork"] = None,
+        rng: Optional[np.random.Generator] = None,
+        rate: float = 0.08,
+    ) -> "SpawnSubnetwork":
+        """Cross-generation GA inheritance + Gaussian mutation of Spawn priors."""
+        child = cls(seed=17, hidden_dim=p1.b1.shape[0], lr=p1.lr)
+        g = rng if rng is not None else np.random.default_rng(17)
+        w1, b1, w2, b2 = p1.get_weights()
+        if p2 is not None and p2.w1.shape == w1.shape:
+            pw1, pb1, pw2, pb2 = p2.get_weights()
+            alpha = 0.5
+            w1 = alpha * w1 + (1.0 - alpha) * pw1
+            b1 = alpha * b1 + (1.0 - alpha) * pb1
+            w2 = alpha * w2 + (1.0 - alpha) * pw2
+            b2 = alpha * b2 + (1.0 - alpha) * pb2
+        w1 = np.clip(w1 + g.normal(0.0, rate, size=w1.shape), -2.5, 2.5)
+        w2 = np.clip(w2 + g.normal(0.0, rate, size=w2.shape), -2.5, 2.5)
+        child.set_weights((w1, b1, w2, b2))
+        return child
+
+
+def legal_action_mask(
+    is_worker: bool = True,
+    has_enemy_in_reach: bool = False,
+    has_downed_adj: bool = False,
+    has_work_adj: bool = False,
+    can_charge: bool = False,
+) -> np.ndarray:
+    """Hard affordance mask over TACTICAL_VERBS (guarantee, not hint)."""
+    mask = np.zeros(len(TACTICAL_VERBS), dtype=bool)
+    mask[0] = True                  # STEP always legal
+    mask[1] = is_worker and has_work_adj
+    mask[2] = is_worker             # FORAGE
+    mask[3] = is_worker             # BUILD
+    mask[4] = has_enemy_in_reach    # STRIKE
+    mask[5] = has_enemy_in_reach and can_charge
+    mask[6] = True                  # BRACE
+    mask[7] = has_downed_adj        # AID_SUBDUE
+    return mask
+
+
+def select_masked_action(
+    out: np.ndarray,
+    mask: np.ndarray,
+    dz_hint: int = 0,
+) -> Tuple[Tuple[int, int, int], str]:
+    """Map network output + hard mask to (dx, dy, dz) step and legal verb."""
+    dx = 1 if out[0] > 0.25 else (-1 if out[0] < -0.25 else 0)
+    dy = 1 if out[1] > 0.25 else (-1 if out[1] < -0.25 else 0)
+    dz = max(-1, min(1, int(dz_hint)))
+    scores = np.array([
+        float(abs(out[0]) + abs(out[1])) * 0.5,  # STEP
+        float(out[2]) + 0.3,                     # WORK
+        float(out[4]),                           # FORAGE
+        float(out[3]),                           # BUILD
+        float(out[5]) + 0.4,                     # STRIKE
+        float(out[5]) + 0.5,                     # CHARGE
+        -float(out[5]) * 0.3,                    # BRACE
+        0.65,                                    # AID_SUBDUE
+    ], dtype=np.float32)
+    masked_scores = np.where(mask, scores, -1e9)
+    best_idx = int(np.argmax(masked_scores))
+    return (dx, dy, dz), TACTICAL_VERBS[best_idx]

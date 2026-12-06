@@ -251,6 +251,7 @@ def build_voxel_palette() -> np.ndarray:
     palette[VoxelType.WATER.value] = (40, 90, 200)      # standing water (HYDRO)
     palette[VoxelType.SHRUB.value] = (60, 120, 55)      # growing berry bush (SPEC_FLORA)
     palette[VoxelType.SHRUB_RIPE.value] = (150, 40, 90)  # ripe berries — magenta pop
+    palette[VoxelType.GRANARY.value] = (215, 180, 90)    # granary food store
     return palette
 
 
@@ -678,6 +679,7 @@ VOXEL_LEGEND = {  # R34: every non-AIR GLYPHS row gets a name
     VoxelType.WATER.value: "standing water (rivers, reservoirs)",
     VoxelType.SHRUB.value: "berry bush (growing)",
     VoxelType.SHRUB_RIPE.value: "ripe berries (forageable)",
+    VoxelType.GRANARY.value: "granary (food store)",
 }
 
 
@@ -940,7 +942,8 @@ def build_legend_sections() -> List[Tuple[str, List[Tuple[str, Tuple[int, int, i
     cats['terrain'] = [(f"{GLYPHS[v.value]}  {v.name.lower().replace('_', ' ')}",
                         tuple(int(c) for c in palette[v.value]))
                        for v in (VoxelType.FOOD, VoxelType.WATER, VoxelType.CROP_RIPE, VoxelType.CORPSE,
-                                 VoxelType.SAND, VoxelType.TUNNEL_WALL, VoxelType.WEB, VoxelType.SHRUB_RIPE)]
+                                 VoxelType.SAND, VoxelType.TUNNEL_WALL, VoxelType.WEB, VoxelType.SHRUB_RIPE,
+                                 VoxelType.GRANARY)]
     cats['reading'] = [
         ("red=predator", PREDATOR_COLOR), ("grey=harmless", NEUTRAL_BEAST_COLOR),
         ("green=tamed", TAMED_BEAST_COLOR), ("red strobe=combat", (255, 40, 30)),
@@ -1028,6 +1031,15 @@ def build_manager_entries(sim: SandKingsSimulation,
                         f" S:{castes[UnitType.SOLDIER]}"
                         f" Sc:{castes[UnitType.SCOUT]}", color))
         entries.append((f"mood: {monitor.colony_thought(sim, colony)}", (200, 190, 120)))
+        desires = getattr(colony, 'maw_desires', None)
+        organs = getattr(colony, 'brood_organs', None) or []
+        jobs = getattr(colony, 'terrain_jobs', None) or []
+        w_arr = getattr(sim, 'water', None)
+        w_vol = float(w_arr.sum()) if w_arr is not None else 0.0
+        if desires is not None or organs or jobs or w_vol > 0.0:
+            goal = getattr(desires, 'goal_tag', '-') if desires is not None else '-'
+            entries.append((f"noosphere: goal={goal} jobs={len(jobs)} organs={len(organs)} water={w_vol:.1f}",
+                            (150, 210, 220)))
         # D6: the house's self-model - pride, vengeance, legacy
         moods = []
         my_house = getattr(colony, 'house', '')
@@ -1553,7 +1565,7 @@ class LiveViewer:
                 with self.runner.lock:
                     self.sim.keeper_auto = False
                     self.sim.keeper_release('squirrel')
-            elif key == pygame.K_b:                     # NEUTRAL: rabbit
+            elif key == pygame.K_y:                     # NEUTRAL: rabbit (K_b is broadcast)
                 with self.runner.lock:
                     self.sim.keeper_auto = False
                     self.sim.keeper_release('rabbit')

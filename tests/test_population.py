@@ -548,6 +548,35 @@ def test_pop6_scrub_inventory_is_complete():
         )
 
 
+def test_pop6_brains_and_lazy_surfaces_scrubbed():
+    """POP-6: lazily created MAW/DF/sim surfaces must scrub cleanly on slot deactivation."""
+    import sandkings as sk
+    prev_maw = sk.BRAINS_MAW_ENABLED
+    prev_ws = sk.BRAINS_WORKSHOPS_ENABLED
+    sk.BRAINS_MAW_ENABLED = True
+    sk.BRAINS_WORKSHOPS_ENABLED = True
+    try:
+        sim = make_sim(seed=37, num_colonies=3)
+        for _ in range(30):
+            sim.step()
+        target_cid = 1
+        sim._deactivate_slot(target_cid)
+        col = sim.colonies[target_cid]
+        assert col.maw_brain_state is None
+        assert col.maw_desires is None
+        assert col.terrain_jobs is None
+        assert col.labor_assignments is None
+        assert col.brood_organs is None
+        sub_nets = getattr(sim, '_spawn_subnetworks', None)
+        assert not (isinstance(sub_nets, dict) and target_cid in sub_nets)
+        work_p = getattr(sim, 'work_pheromones', None)
+        if work_p is not None and target_cid < work_p.shape[3]:
+            assert not work_p[:, :, :, target_cid].any()
+    finally:
+        sk.BRAINS_MAW_ENABLED = prev_maw
+        sk.BRAINS_WORKSHOPS_ENABLED = prev_ws
+
+
 # ============================================================================
 # POP-13: succession ENTRY is no longer loyalty-gated (§4 revision, NEW
 # acceptance criterion — not to be confused with POP-9's budding-band test,

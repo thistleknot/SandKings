@@ -109,6 +109,20 @@ SLOT_SCRUB_SURFACES = (
     ("castrum_active_play","colony", "active_play_id", None, "SPEC_CASTRUM_PLAYS"),
     ("castrum_posture",    "colony", "active_play_posture", None, "SPEC_CASTRUM_PLAYS"),
     ("castrum_ring_bonus", "colony", "active_play_ring_bonus", 0, "SPEC_CASTRUM_PLAYS"),
+    ("maw_brain_state",    "colony", "maw_brain_state", None, "SPEC_MAW_BRAINS_DF"),
+    ("maw_desires",        "colony", "maw_desires", None, "SPEC_MAW_BRAINS_DF"),
+    ("terrain_jobs",       "colony", "terrain_jobs", None, "SPEC_MAW_BRAINS_DF"),
+    ("labor_assignments",  "colony", "labor_assignments", None, "SPEC_MAW_BRAINS_DF"),
+    ("brood_organs",       "colony", "brood_organs", None, "SPEC_MAW_BRAINS_DF"),
+    ("granaries",          "colony", "granaries", None, "SPEC_ECONOMY"),
+    ("maw_rl",             "colony", "maw_rl", None, "SPEC_MAW_RL"),
+    ("maw_directive",      "colony", "maw_directive", None, "SPEC_MAW_RL"),
+    ("spawn_rl",           "colony", "spawn_rl", None, "SPEC_MAW_RL"),
+    ("war_target",         "colony", "war_target", None, "SPEC_POLITICS"),
+    ("holy_war_until",     "colony", "holy_war_until", 0, "SPEC_REVELATION"),
+    ("prosperous_since",   "colony", "prosperous_since", -1, "SPEC_KEEPER"),
+    ("spawn_subnetworks",  "sim",    None, None, "SPEC_MAW_BRAINS_DF"),
+    ("work_pheromones",    "sim",    None, None, "SPEC_MAW_BRAINS_DF"),
 )
 # Per-colony attribute names a slot scrub deliberately preserves — either (a) refounding replaces the
 # Colony object wholesale via _respawn_colony, so these never leak through the founding path, or (b) the
@@ -131,6 +145,9 @@ SLOT_SCRUB_PRESERVE = frozenset({
     # (b3) SPEC_CASTRUM_PLAYS: only ever read when active_play_id is not None, which the scrub above
     # already resets to None on this same slot -- a stale value is unreachable, never re-read
     'active_play_fitness0',
+    # (b4) lazy RL/narrative caches: only read while is_alive() or gated on maw_rl/maw.alive
+    '_maw_rl_prev', '_maw_rl_prev_surv', '_maw_rl_prev_obj', '_maw_rl_logged', '_maw_mode',
+    '_heard_logged', 'enlightened', 'revealed_anchors', 'literacy', '_maw_dream_year',
     # (b2) pop_state-gated (SPEC_POPULATION Phase 3-5): only ever read while
     # pop_state == POP_SUCCESSION, which implies not is_alive() (the maw died
     # naturally before the succession window opened) — stale after resolution
@@ -568,6 +585,53 @@ CASTRUM_PLAY_LIBRARY_SIZE = FITNESS_TOURNAMENT_K  # bounded playbook size, reuse
 # a separate gate from CASTRUM_PLAYS_ENABLED, mirroring MITE_HERBAL_ENABLED following MITE_STORM_ENABLED
 # -- the base playbook mechanic proves out first, the finer-grained deployment lands as its own increment.
 CASTRUM_DEPLOYMENT_ENABLED = False  # module default False (battery byte-identical); entrypoint flips on
+
+# MAW Cognitive Brains, Box-Cox Labor Optimizer & Spawn Sub-Networks (SPEC_MAW_BRAINS_DF)
+BRAINS_MAW_ENABLED = False          # module default False (battery byte-identical)
+BRAINS_LLM_ENABLED = False          # optional Ollama (qwen3.5-oc:0.8b / embeddinggemma-2:270m)
+BRAINS_WORKSHOPS_ENABLED = False    # Zerg brood-organs + woodcutting/tool bonuses (T10)
+SKIRMISH_TACTICS_ENABLED = False    # Minimal Conway/StarCraft RPG voxel-physics substrate (T18)
+PHI = (1.0 + math.sqrt(5.0)) / 2.0  # golden ratio (~1.618034) for diminishing-returns curves
+BRAINS_START_WORKERS = 6            # DF-style higher starting core when BRAINS_MAW_ENABLED
+BRAINS_UNIT_CAP = 20                # tighter per-colony cap so individual facets matter
+BRAINS_POP_TIER_STEP = 4.0          # +1 equal-utility pop tier every 4 units costs phi x more
+MAW_BRAIN_INTERVAL = 25             # coarse MAW planning / labor-optimization cadence
+
+
+class _ColonyMawWorld:
+    """Module-level FR-S08 world adapter for MAW Brain stepping."""
+
+    actions = {"food": (0, 0), "water": (1, 0), "dig": (0, 1), "defense": (-1, 0)}
+
+    def __init__(self, col, sim_ref):
+        self.col = col
+        self.sim_ref = sim_ref
+        self.pos = (col.maw.position[0], col.maw.position[1])
+
+    def target_for(self, target):
+        return self.pos
+
+    def legal_actions(self, obs):
+        return ["food", "water", "dig", "defense"]
+
+    def propose_expert_action(self, allowed, target):
+        if self.col.maw.food_stored < 30:
+            return "food"
+        if self.col.at_war:
+            return "defense"
+        if getattr(self.sim_ref, 'water_level', 0.5) < 0.35:
+            return "water"
+        return "dig"
+
+    def observe(self):
+        food = self.col.maw.food_stored
+        threat = 0.8 if self.col.at_war else 0.1
+        txt = f"food-{int(food // 20)} war-{int(self.col.at_war)} units-{len(self.col.units)}"
+        return {"pos": self.pos, "adj": {}, "dist": 1, "threat": threat, "text": txt}
+
+    def step(self, action):
+        r = 0.1 if not self.col.at_war else -0.05
+        return self.observe(), r, False, action, action
 
 # Affordances (SPEC_AFFORDANCES, Evolution Proper Phase 2): the heritable behavioral repertoire. A capability's presence
 # is a LIABILITY = a non-additive product of two existing temperament genes (Tukey one-df epistasis), quantized to an
@@ -1435,6 +1499,8 @@ class ColonyGenome:
     brain_depth: int = 1           # evolvable n_layers of the encoder (EV1)
     brain_ceiling: int = 88        # metamorphosis stage cap on width (MT4)
     read_reach: int = 3            # SPEC_TONGUE TG1: evolvable n-gram/Markov order of the masked mind (breathing, not a cap)
+    eigen_4d: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    feat_propensities: Tuple[str, ...] = ()
 
     # Neural hive mind (Maw brain)
     brain: Optional[HiveMindBrain] = None
@@ -1463,6 +1529,16 @@ class ColonyGenome:
 
         mutated.foraging_range = max(5, int(self.foraging_range + np.random.normal(0, 2)))
         mutated.swarm_threshold = max(10, int(self.swarm_threshold + np.random.normal(0, 5)))
+        base_eigen = getattr(self, 'eigen_4d', (0.0, 0.0, 0.0, 0.0))
+        mutated.eigen_4d = base_eigen
+        mutated.feat_propensities = tuple(getattr(self, 'feat_propensities', ()))
+        if BRAINS_MAW_ENABLED or SKIRMISH_TACTICS_ENABLED:
+            mutated.eigen_4d = tuple(
+                float(np.clip(float(v) + np.random.normal(0.0, mutation_rate), -1.0, 1.0))
+                for v in base_eigen
+            )
+            if not mutated.feat_propensities:
+                mutated.feat_propensities = ("PHALANX", "AID_SALVAGE")
 
         # Evolvable brain architecture (EV1): n_nodes and n_layers drift
         from neuroevolution import (BRAIN_DEPTH_MAX, BRAIN_HIDDEN_MAX,
@@ -1717,6 +1793,11 @@ class Colony:
         self.pop_state = POP_ACTIVE    # lifecycle slot state; inert in Phase 0     [prov:C]
         self._build_rotor = 0          # per-colony spawn counter -> deterministic
         #                                designated-builder slots (NOT the global unit_id)
+        self.maw_brain_state = None    # SPEC_MAW_BRAINS_DF: cognitive_brain.Brain
+        self.maw_desires = None        # SPEC_MAW_BRAINS_DF: labor_optimizer.MawDesires
+        self.terrain_jobs = None       # SPEC_MAW_BRAINS_DF: planned terrain tasks
+        self.labor_assignments = None  # SPEC_MAW_BRAINS_DF: unit_id -> labor_role
+        self.brood_organs = None       # SPEC_MAW_BRAINS_DF T10: Zerg brood-organ list
 
     def spawn_unit(self, unit_type: UnitType, step: int = 0):
         """Spawn new unit from Maw; copper armors, timber arms (T25/T44).
@@ -2163,6 +2244,8 @@ class SandKingsSimulation:
         self._storm_wind = (1, 0)              # per-storm prevailing direction
 
         # Initialize colonies with random count (3-5) and positions
+        global _UNIT_SERIAL
+        _UNIT_SERIAL = itertools.count(1)
         self._spawn_colonies(num_colonies)
         # Bounded pool (Phase 6): pad the slot pool to MAX_COLONIES with DORMANT
         # placeholders. A DORMANT slot is a not-alive Colony (maw.alive=False) with
@@ -2282,8 +2365,9 @@ class SandKingsSimulation:
             x, y, z = positions[i]
             self.world.set_voxel(x, y, z, VoxelType.AIR, colony_id=i)
             
-            # Spawn initial workers
-            for _ in range(3):
+            # Spawn initial workers (DF-style larger core when BRAINS_MAW_ENABLED)
+            start_workers = BRAINS_START_WORKERS if BRAINS_MAW_ENABLED else 3
+            for _ in range(start_workers):
                 colony.spawn_unit(UnitType.WORKER)
 
         if getattr(self, 'canon', False):  # CH2: seat the four color-houses
@@ -2333,6 +2417,8 @@ class SandKingsSimulation:
         
         # 3. Pheromone decay
         self.pheromones.step()
+        if BRAINS_MAW_ENABLED:
+            self._brains_maw_tick()
 
         # 3b. KEEPER FEEDING: scatter food on the surface (SPEC T1)
         if self.step_count % FEED_INTERVAL == 0:
@@ -2586,8 +2672,11 @@ class SandKingsSimulation:
                     # Create edible corpse
                     self.world.set_voxel(*dead_unit.position, VoxelType.CORPSE)
 
-            # Adjust spawn threshold by expansion_rate
+            # Adjust spawn threshold by expansion_rate (+ phi-ratio diminishing returns when BRAINS_MAW_ENABLED)
             spawn_threshold = 30 / max(0.1, colony.genome.expansion_rate)
+            if BRAINS_MAW_ENABLED:
+                excess_tiers = max(0.0, (len(colony.units) - BRAINS_START_WORKERS) / BRAINS_POP_TIER_STEP)
+                spawn_threshold *= (PHI ** excess_tiers)
 
             # WAR FOOTING (T10 amended by P5): the hoard picks ONE target;
             # coalition members mobilize at half the chest
@@ -2644,11 +2733,12 @@ class SandKingsSimulation:
                     d.war_target[cid] = None  # stand down / target resolved
             colony.at_war = d.war_target.get(cid) is not None
 
-            # BOOTSTRAP: a colony with no units always fields a worker (SPEC T2)
+            # Maw spawning decisions; war flips the mix
+            unit_cap = BRAINS_UNIT_CAP if BRAINS_MAW_ENABLED else UNIT_CAP
             if not colony.units and colony.maw.food_stored >= 3:
                 colony.spawn_unit(UnitType.WORKER, self.step_count)
             # Maw spawning decisions; war flips the mix
-            elif colony.maw.food_stored > spawn_threshold and len(colony.units) < UNIT_CAP:
+            elif colony.maw.food_stored > spawn_threshold and len(colony.units) < unit_cap:
                 if random.random() < colony.genome.fertility:
                     roll = random.random()
                     if colony.at_war:  # SPEC T11 mix: 0.30 W / 0.60 S / 0.10 C
@@ -3381,17 +3471,37 @@ class SandKingsSimulation:
             move = np.minimum(f[:, :, z], room) * passable[:, :, z - 1]
             f[:, :, z] -= move
             f[:, :, z - 1] += move
-        # (2) LATERAL EQUALIZATION: move water from higher to lower hydraulic head
-        # (floor z + depth) into passable ±x/±y neighbours. Symmetric transfer via
-        # np.roll conserves total volume exactly. head recomputed per pass.
+        # (2) LATERAL EQUALIZATION (simultaneous Jacobi): move water from higher
+        # to lower hydraulic head (floor z + depth) into passable ±x/±y neighbours.
+        # Double-buffered so N/W vs S/E have zero directional bias and volume is conserved.
+        head = zidx + f
+        outflows = []
+        total_out = np.zeros_like(f)
         for axis, shift in ((0, 1), (0, -1), (1, 1), (1, -1)):
-            head = zidx + f
             nbr_head = np.roll(head, -shift, axis=axis)
             nbr_pass = np.roll(passable, -shift, axis=axis)
-            flow = np.clip(HYDRO_FLOW_RATE * (head - nbr_head) * 0.5, 0.0, None)
-            flow = np.minimum(flow, f) * nbr_pass       # bounded by what's here; nbr passable
-            f -= flow
-            f += np.roll(flow, shift, axis=axis)
+            flow = np.clip(HYDRO_FLOW_RATE * (head - nbr_head) * 0.25, 0.0, None) * nbr_pass
+            outflows.append((axis, shift, flow))
+            total_out += flow
+        scale = np.where(total_out > f, f / np.maximum(total_out, 1e-12), 1.0)
+        for axis, shift, flow in outflows:
+            sf = flow * scale
+            f -= sf
+            f += np.roll(sf, shift, axis=axis)
+        # (2b) UPWARD RIM SPILLOVER (z -> z+1): when a lower cell is pressurized
+        # at HYDRO_CAP and an adjacent cell one level up is passable with lower head.
+        if d > 1:
+            over = np.maximum(0.0, f[:, :, :-1] - (HYDRO_CAP - 1e-5))
+            if over.any():
+                head_lo = zidx[:, :, :-1] + f[:, :, :-1]
+                head_hi = zidx[:, :, 1:] + f[:, :, 1:]
+                for axis, shift in ((0, 1), (0, -1), (1, 1), (1, -1)):
+                    nbr_hi_pass = np.roll(passable[:, :, 1:], -shift, axis=axis)
+                    nbr_hi_head = np.roll(head_hi, -shift, axis=axis)
+                    spill = np.clip(HYDRO_FLOW_RATE * (head_lo - nbr_hi_head) * 0.25, 0.0, None)
+                    spill = np.minimum(spill, np.maximum(0.0, f[:, :, :-1] - HYDRO_CAP * 0.8)) * nbr_hi_pass
+                    f[:, :, :-1] -= spill
+                    f[:, :, 1:] += np.roll(spill, shift, axis=axis)
         np.minimum(f, HYDRO_CAP, out=f)
         # (3) EVAPORATION (Phase 2): the only volume-remove besides sinks; scaled by
         # dryness so a drought shrinks reservoirs/lakes (gated with sources).
@@ -3551,8 +3661,16 @@ class SandKingsSimulation:
                abs(target[2] - z)) > 1:
             return self._step_toward(unit, target, colony)
         unit.chop_progress = getattr(unit, 'chop_progress', 0) + 1
-        if unit.chop_progress >= CHOP_TIME:
+        chop_needed = CHOP_TIME
+        if BRAINS_WORKSHOPS_ENABLED and getattr(unit, 'facets', None) is not None:
+            uf_fac = unit.facets
+            chop_needed = max(1, int(round(
+                CHOP_TIME * (1.0 - 0.35 * uf_fac.skills.get('woodcutting')
+                             - 0.25 * uf_fac.items.bonus_for('woodcutting')))))
+        if unit.chop_progress >= chop_needed:
             self._fell_tree(target, unit, colony)
+            if BRAINS_WORKSHOPS_ENABLED and getattr(unit, 'facets', None) is not None:
+                unit.facets.practice('woodcutting', 0.03)
             unit.chop_target = None
             unit.chop_progress = 0
         return True
@@ -6526,6 +6644,16 @@ class SandKingsSimulation:
         if best is None:
             return False
         if max(abs(best[0] - ux), abs(best[1] - uy)) <= 1:
+            water_arr = getattr(self, 'water', None)
+            if water_arr is not None and water_arr[best] > 0.0:
+                amt = float(water_arr[best])
+                water_arr[best] = 0.0
+                for nx, ny, nz in self.world.get_neighbors_3d(best, radius=1):
+                    if self.world.voxels[nx, ny, nz] in (VoxelType.AIR.value, VoxelType.WATER.value):
+                        room = max(0.0, HYDRO_CAP - float(water_arr[nx, ny, nz]))
+                        if room > 0.0:
+                            water_arr[nx, ny, nz] += min(amt, room)
+                            break
             self.world.voxels[best] = VoxelType.SAND.value       # raise the bank
             self.world.ownership[best] = colony.colony_id
             self._practice(colony, 'irrigation')
@@ -7608,6 +7736,8 @@ class SandKingsSimulation:
         x, y, z = unit.position
         # TE10: plow makes the seed go further (cheaper sowing)
         seed_cost = SEED_COST * (1 - PLOW_COST_BONUS * self._prof(colony, 'plow'))
+        if BRAINS_WORKSHOPS_ENABLED and getattr(unit, 'facets', None) is not None:
+            seed_cost *= max(0.4, 1.0 - 0.25 * unit.facets.skills.get('farming'))
         if colony.maw.food_stored >= seed_cost:
             for nx, ny, nz in self.world.get_neighbors_3d(unit.position, radius=1):
                 if (self.world.voxels[nx, ny, nz] == VoxelType.TILLED.value
@@ -7616,6 +7746,8 @@ class SandKingsSimulation:
                     self.world.voxels[nx, ny, nz] = VoxelType.CROP.value
                     self._crops()[(nx, ny, nz)] = 0
                     self._practice(colony, 'plow')  # TE7: breaking the soil
+                    if BRAINS_WORKSHOPS_ENABLED and getattr(unit, 'facets', None) is not None:
+                        unit.facets.practice('farming', 0.03)
                     self._milestone(colony, 'sowed',
                                     f"Colony {colony.colony_id} sows its first field",
                                     unit)
@@ -7668,6 +7800,11 @@ class SandKingsSimulation:
         # TE10: metallurgy forges picks - ore comes faster
         work_needed = max(1, int(round(
             work_needed * (1 - METAL_PICK_BONUS * self._prof(colony, 'metallurgy')))))
+        if BRAINS_WORKSHOPS_ENABLED and getattr(unit, 'facets', None) is not None:
+            uf_fac = unit.facets
+            work_needed = max(1, int(round(
+                work_needed * (1.0 - 0.25 * uf_fac.skills.get('mining')
+                               - 0.25 * uf_fac.items.bonus_for('mining')))))
         if unit.mine_progress >= work_needed:
             kind = {VoxelType.COPPER_ORE.value: 'copper',
                     VoxelType.GOLD_ORE.value: 'gold',
@@ -7677,6 +7814,8 @@ class SandKingsSimulation:
             unit.mine_target = None
             unit.mine_progress = 0
             self._practice(colony, 'metallurgy')  # TE7: ore-working
+            if BRAINS_WORKSHOPS_ENABLED and getattr(unit, 'facets', None) is not None:
+                unit.facets.practice('mining', 0.03)
             if kind not in colony.ore_struck:
                 colony.ore_struck.add(kind)
                 self._log_event(f"Colony {colony.colony_id} strikes {kind}!")
@@ -9442,6 +9581,16 @@ class SandKingsSimulation:
             colony.agitation = 0.0
         colony.founded_step = self.step_count
         self.colonies[index] = colony
+        if BRAINS_MAW_ENABLED and survivors:
+            import spawn_subnetwork as ss
+            nets = getattr(self, '_spawn_subnetworks', None)
+            if nets is None:
+                nets = {}
+                self._spawn_subnetworks = nets
+            p_net = nets.get(parent.colony_id)
+            if p_net is not None:
+                m_net = nets.get(crossed[1].colony_id) if crossed is not None else None
+                nets[colony_id] = ss.SpawnSubnetwork.mutate_from_parents(p_net, m_net)
         self._kin_epoch = getattr(self, '_kin_epoch', 0) + 1  # kin map stale
         if getattr(colony, 'reclaimed', False):
             self._log_event(f"House {self._house_name(colony)} RESTORED — a Spartan heir"
@@ -9796,6 +9945,25 @@ class SandKingsSimulation:
         colony.active_play_id = None
         colony.active_play_posture = None
         colony.active_play_ring_bonus = 0
+        colony.maw_brain_state = None
+        colony.maw_desires = None
+        colony.terrain_jobs = None
+        colony.labor_assignments = None
+        colony.brood_organs = None
+        colony.granaries = None
+        colony.maw_rl = None
+        colony.maw_directive = None
+        colony.spawn_rl = None
+        colony.war_target = None
+        colony.holy_war_until = 0
+        colony.prosperous_since = -1
+
+        sub_nets = getattr(self, '_spawn_subnetworks', None)
+        if isinstance(sub_nets, dict):
+            sub_nets.pop(cid, None)
+        work_p = getattr(self, 'work_pheromones', None)
+        if work_p is not None and 0 <= cid < work_p.shape[3]:
+            work_p[:, :, :, cid] = 0.0
 
         # (23) slot liveness: make a deactivated slot byte-shaped like a _pad_dormant_slots placeholder,
         # so the self-heal paths gated on is_alive() (tribute, tame upkeep, wage suspend-close) treat a
@@ -9912,6 +10080,283 @@ class SandKingsSimulation:
             f" {int(self.world.ownership[target])}'s fields to starve them out!")
         return True
 
+    def _ensure_unit_facets(self, unit: SandKing):
+        """Lazily attach DF-inspired UnitFacets to a unit when BRAINS_MAW_ENABLED."""
+        facets = getattr(unit, 'facets', None)
+        if facets is not None:
+            return facets
+        import unit_facets as uf
+        facets = uf.UnitFacets()
+        col = self._colony_by_id(unit.colony_id)
+        if col is not None:
+            eigen = getattr(col.genome, 'eigen_4d', (0.0, 0.0, 0.0, 0.0))
+            disp, pref = uf.project_from_eigen(eigen)
+            facets.disposition = disp
+            facets.preferences = pref
+            for ft in getattr(col.genome, 'feat_propensities', ()):
+                facets.add_feat(ft)
+        uid = int(getattr(unit, 'unit_id', 0))
+        if unit.unit_type == UnitType.SOLDIER:
+            facets.skills.practice('combat', 0.25)
+            facets.preferences.affinities['combat'] = max(0.4, facets.preferences.affinities.get('combat', 0.0))
+            facets.disposition.traits['bravery'] = max(0.75, facets.disposition.traits.get('bravery', 0.5))
+            facets.assigned_labor = 'combat'
+            if SKIRMISH_TACTICS_ENABLED:
+                facets.add_feat('PHALANX')
+        elif unit.unit_type == UnitType.SCOUT:
+            facets.skills.practice('foraging', 0.2)
+            facets.preferences.affinities['outdoors'] = max(0.5, facets.preferences.affinities.get('outdoors', 0.0))
+            facets.assigned_labor = 'foraging'
+            if SKIRMISH_TACTICS_ENABLED:
+                facets.add_feat('CLIMB')
+        else:
+            role = 'mining' if (uid % 3 == 0) else ('operate_pump' if (uid % 3 == 1) else 'foraging')
+            facets.skills.practice(role, 0.15)
+            facets.assigned_labor = role
+            if SKIRMISH_TACTICS_ENABLED:
+                facets.add_feat('AID_SALVAGE')
+        unit.facets = facets
+        return facets
+
+    def _plan_colony_terrain_jobs(self, colony: Colony, goal_tag: str) -> List[Tuple[str, Tuple[int, int, int]]]:
+        """Plan bounded DF-inspired terrain-modification jobs around colony Maw."""
+        mx, my, mz = colony.maw.position
+        gx, gy, gz = self.world.dimensions
+        water_arr = getattr(self, 'water', None)
+        jobs: List[Tuple[str, Tuple[int, int, int]]] = []
+        for dx, dy in ((2, 0), (-2, 0), (0, 2), (0, -2), (3, 1), (-3, -1)):
+            nx, ny, nz = mx + dx, my + dy, mz
+            if not (0 <= nx < gx and 0 <= ny < gy and 0 <= nz < gz):
+                continue
+            vox = self.world.get_voxel(nx, ny, nz)
+            # DF-inspired damp/warm hazard checks on neighbors
+            damp = False
+            warm = False
+            fires = getattr(self, 'fires', None)
+            for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                ax, ay = nx + ox, ny + oy
+                if 0 <= ax < gx and 0 <= ay < gy:
+                    if water_arr is not None and float(water_arr[ax, ay, nz]) > 0.5:
+                        damp = True
+                    if isinstance(fires, dict) and (ax, ay, nz) in fires:
+                        warm = True
+            if warm:
+                continue
+            if goal_tag == 'water' and vox == VoxelType.AIR and damp:
+                jobs.append(('dike', (nx, ny, nz)))
+            elif vox in (VoxelType.SAND, VoxelType.STONE) and (not damp or goal_tag == 'water'):
+                jobs.append(('dig', (nx, ny, nz)))
+            elif goal_tag in ('dig', 'balanced') and vox == VoxelType.AIR and len(jobs) < 2:
+                jobs.append(('dike', (nx, ny, nz)))
+            if len(jobs) >= 4:
+                break
+        return jobs
+
+    def _brains_maw_tick(self):
+        """Coarse-cadence MAW cognitive brain, Box-Cox labor optimizer, and terrain planner."""
+        import cognitive_brain as cb
+        import labor_optimizer as lo
+
+        if getattr(self, 'work_pheromones', None) is None:
+            pher_ch = self.pheromones.num_colonies
+            self.work_pheromones = np.zeros((*self.world.dimensions, pher_ch), dtype=np.float32)
+        else:
+            self.work_pheromones *= 0.92
+
+        if self.step_count % MAW_BRAIN_INTERVAL != 1:
+            return
+
+        for colony in self.colonies:
+            if not colony.is_alive():
+                continue
+            world_adapter = _ColonyMawWorld(colony, self)
+            if getattr(colony, 'maw_brain_state', None) is None:
+                colony.maw_brain_state = cb.Brain(
+                    seed=100 + colony.colony_id,
+                    world=world_adapter,
+                )
+            else:
+                colony.maw_brain_state.world = world_adapter
+            _, _, goal_tag = colony.maw_brain_state.step()
+            colony.maw_brain_state.world = None  # keep pickle-clean between ticks
+
+            if getattr(colony, 'maw_desires', None) is None:
+                colony.maw_desires = lo.MawDesires(colony_id=colony.colony_id)
+            colony.maw_desires.set_goal(goal_tag)
+            ore_total = float(sum(getattr(colony, 'ore', {}).values()))
+            colony.maw_desires.update_resource_desires(
+                float(colony.maw.food_stored),
+                float(getattr(colony, 'wood', 0.0)),
+                ore_total,
+            )
+
+            if colony.units:
+                facets_list = [self._ensure_unit_facets(u) for u in colony.units]
+                assign = lo.optimize_labors(facets_list, colony.maw_desires)
+                mapped = {}
+                for idx, role in assign.items():
+                    u = colony.units[idx]
+                    u.facets.assigned_labor = role
+                    mapped[getattr(u, 'unit_id', idx)] = role
+                colony.labor_assignments = mapped
+
+            jobs = self._plan_colony_terrain_jobs(colony, goal_tag)
+            colony.terrain_jobs = jobs
+            for _, (jx, jy, jz) in jobs:
+                if 0 <= colony.colony_id < self.work_pheromones.shape[3]:
+                    self.work_pheromones[jx, jy, jz, colony.colony_id] += 1.0
+
+            if BRAINS_WORKSHOPS_ENABLED:
+                import workshops as ws
+                if getattr(colony, 'brood_organs', None) is None:
+                    colony.brood_organs = []
+                mx, my, mz = colony.maw.position
+                gx, gy, gz = self.world.dimensions
+                for idx, otype in enumerate(("tool_gland", "hydro_siphon", "morph_chamber")):
+                    ox = min(gx - 1, max(0, mx + (1 if idx == 0 else (-1 if idx == 1 else 0))))
+                    oy = min(gy - 1, max(0, my + (1 if idx == 2 else 0)))
+                    ws.place_organ(colony.brood_organs, otype, (ox, oy, mz))
+
+    def _step_spawn_subnetwork(self, unit: SandKing, colony: Colony) -> bool:
+        """Fast-tick Spawn sub-network reading pheromones & executing MAW terrain jobs."""
+        import spawn_subnetwork as ss
+
+        nets = getattr(self, '_spawn_subnetworks', None)
+        if nets is None:
+            nets = {}
+            self._spawn_subnetworks = nets
+        net = nets.get(colony.colony_id)
+        if net is None:
+            net = ss.SpawnSubnetwork(seed=17 + colony.colony_id)
+            nets[colony.colony_id] = net
+
+        facets = self._ensure_unit_facets(unit)
+        st = getattr(unit, '_appendage_state', None)
+        if st is None:
+            st = ss.AppendageState()
+            unit._appendage_state = st
+
+        work_plane = getattr(self, 'work_pheromones', None)
+        p_feat = ss.sense_local_pheromones(self.pheromones.trails, work_plane, unit.position, colony.colony_id)
+        x, y, z = unit.position
+        vox = self.world.get_voxel(x, y, z)
+        water_arr = getattr(self, 'water', None)
+        w_here = float(water_arr[x, y, z]) if water_arr is not None else 0.0
+        t_sum = [1.0 if vox == VoxelType.AIR else 0.0, 1.0 if vox in (VoxelType.SAND, VoxelType.STONE) else 0.0, w_here, 0.0, 0.0]
+        x_in = net.encode_input(p_feat, t_sum, facets.assigned_labor, facets)
+        out = net.forward(x_in, st)
+        ss.emit_task_pheromone(self.pheromones.trails, work_plane, unit.position, colony.colony_id, facets.assigned_labor, strength=0.2)
+
+        jobs = getattr(colony, 'terrain_jobs', None)
+        has_work_adj = bool(jobs and (abs(jobs[0][1][0] - x) + abs(jobs[0][1][1] - y) + abs(jobs[0][1][2] - z) <= 1))
+
+        if SKIRMISH_TACTICS_ENABLED:
+            import tactical_substrate as ts
+            ts.ensure_tactical_fields(unit)
+            unit.braced = False
+            ts.regen_stamina(unit, 0.5)
+            enemies_in_reach = []
+            for other in self.colonies:
+                if other.colony_id == colony.colony_id or not other.is_alive():
+                    continue
+                for eu in other.units:
+                    if getattr(eu, 'health', 0) > 0 and ts.in_reach(unit.position, eu.position, facets.feats, getattr(unit, 'weapon_expires', 0) > self.step_count):
+                        enemies_in_reach.append(eu)
+            downed_adj = [au for au in colony.units if au is not unit and getattr(au, 'tactical_state', 'READY') == 'DOWNED'
+                          and max(abs(au.position[0] - x), abs(au.position[1] - y)) <= 1 and abs(au.position[2] - z) <= 1]
+            mask = ss.legal_action_mask(
+                is_worker=(unit.unit_type == UnitType.WORKER),
+                has_enemy_in_reach=bool(enemies_in_reach),
+                has_downed_adj=bool(downed_adj),
+                has_work_adj=has_work_adj,
+                can_charge=(getattr(unit, 'stamina', 0.0) >= 2.0),
+            )
+            _step_vec, verb = ss.select_masked_action(out, mask)
+            if verb == "AID_SUBDUE" and downed_adj:
+                if ts.aid_downed(random, unit, downed_adj[0], facets.feats):
+                    facets.add_thought('WORK_COMPLETED', 0.4, self.step_count)
+                    net.update_local(st, reward=0.7)
+                return True
+            if verb == "BRACE":
+                unit.braced = True
+                ts.regen_stamina(unit, 1.5)
+            elif verb in ("STRIKE", "CHARGE") and enemies_in_reach:
+                target = enemies_in_reach[0]
+                moved = 2 if (verb == "CHARGE" and ts.spend_stamina(unit, 2.0)) else 0
+                elev, cov = ts.cover_and_elevation_mods(self.world, unit.position, target.position)
+                h_mod, d_mod, def_mod = ts.apply_feat_combat_mods(facets.feats, (), moved_steps=moved)
+                ok, _ = ts.resolve_dc_check(random, elev + h_mod + ts.wounded_penalty(unit), 10 + cov + def_mod)
+                if ok:
+                    dmg = max(1, int(getattr(unit, 'attack', 2)) + d_mod - cov)
+                    target.health = max(0, target.health - dmg)
+                    ts.update_tactical_state(target)
+                    net.update_local(st, reward=0.6)
+                return True
+
+        if unit.unit_type == UnitType.WORKER and jobs and float(out[2]) > -0.8:
+            kind, (tx, ty, tz) = jobs[0]
+            dist = abs(tx - x) + abs(ty - y) + abs(tz - z)
+            if dist <= 1:
+                if kind == 'dig' and self.world.get_voxel(tx, ty, tz) in (VoxelType.SAND, VoxelType.STONE):
+                    self.world.set_voxel(tx, ty, tz, VoxelType.AIR)
+                    facets.practice('mining', 0.02)
+                elif kind == 'dike' and self.world.get_voxel(tx, ty, tz) == VoxelType.AIR:
+                    self.world.set_voxel(tx, ty, tz, VoxelType.TUNNEL_WALL)
+                    facets.practice('masonry', 0.02)
+                facets.add_thought('WORK_COMPLETED', 0.3, self.step_count)
+                jobs.pop(0)
+                net.update_local(st, reward=0.5)
+                return True
+
+        if BRAINS_WORKSHOPS_ENABLED and unit.unit_type == UnitType.WORKER:
+            # Brush-clearing (woodcutting) on adjacent SHRUB / WOOD voxels
+            if facets.assigned_labor == 'woodcutting':
+                for nx, ny, nz in self.world.get_neighbors_3d(unit.position, radius=1):
+                    nvox = self.world.get_voxel(nx, ny, nz)
+                    if nvox in (VoxelType.SHRUB, VoxelType.SHRUB_RIPE, VoxelType.WOOD):
+                        self.world.set_voxel(nx, ny, nz, VoxelType.AIR)
+                        colony.wood = getattr(colony, 'wood', 0) + 1
+                        if nvox == VoxelType.SHRUB_RIPE:
+                            colony.maw.food_stored += 2
+                        facets.practice('woodcutting', 0.03)
+                        facets.add_thought('WORK_COMPLETED', 0.25, self.step_count)
+                        net.update_local(st, reward=0.4)
+                        return True
+            # Tend nearby Zerg Brood-Organs (TOOL_GLAND, HYDRO_SIPHON, MORPH_CHAMBER)
+            organs = getattr(colony, 'brood_organs', None)
+            if organs:
+                import workshops as ws
+                goal_tag = getattr(getattr(colony, 'maw_desires', None), 'goal_tag', 'balanced')
+                for organ in organs:
+                    ox, oy, oz = organ.pos
+                    if abs(ox - x) + abs(oy - y) + abs(oz - z) <= 2:
+                        ore_dict = getattr(colony, 'ore', None)
+                        if ore_dict is None:
+                            ore_dict = {}
+                            colony.ore = ore_dict
+                        wood_amt = getattr(colony, 'wood', 0)
+                        bone_amt = getattr(colony, 'bone', 0)
+                        ev, new_wood, new_bone, lift = ws.tend_organ(
+                            organ, facets, ore_dict, wood_amt, bone_amt, goal_tag=goal_tag,
+                        )
+                        colony.wood = new_wood
+                        colony.bone = new_bone
+                        if lift > 0.0:
+                            self.water_level = min(1.0, getattr(self, 'water_level', 0.5) + lift * 0.05)
+                            if getattr(self, 'water', None) is None:
+                                self.water = np.zeros(self.world.dimensions, dtype=np.float32)
+                            for nx, ny, nz in self.world.get_neighbors_3d(organ.pos, radius=1):
+                                if self.world.voxels[nx, ny, nz] in (VoxelType.AIR.value, VoxelType.WATER.value):
+                                    room = max(0.0, HYDRO_CAP - float(self.water[nx, ny, nz]))
+                                    if room > 0.0:
+                                        self.water[nx, ny, nz] += min(room, lift * 0.15)
+                                        break
+                        if ev is not None:
+                            facets.add_thought('WORK_COMPLETED', 0.35, self.step_count)
+                            net.update_local(st, reward=0.5)
+                            return True
+        return False
+
     def _execute_unit_ai(self, unit: SandKing, colony: Colony):
         """Simple AI for unit behavior - NEURAL or RULE-BASED"""
         x, y, z = unit.position
@@ -9931,6 +10376,9 @@ class SandKingsSimulation:
                           and unit.brain_layer is not None)
         if not neural_soldier and (self.step_count + getattr(unit, 'unit_id', 0)) % 3 == 0:
             self._monitor(colony.colony_id).observe_instincts(unit, colony, self)
+
+        if BRAINS_MAW_ENABLED and self._step_spawn_subnetwork(unit, colony):
+            return
         
         # Workers: worker AI v2 (SPEC T18) - grab > haul > mine-continue >
         # forage > farm > mine-seek > dig. Wild food ALWAYS outranks farming
@@ -10850,7 +11298,24 @@ def main():
     parser.add_argument('--max-cores', type=int, default=2,
                         help='Cap the process to N CPU cores so the sim does not hog the box '
                              '(default 2; use 0 for no cap / all cores). Pins CPU affinity + torch threads.')
+    parser.add_argument('--brains', action='store_true',
+                        help='Enable MAW-as-noosphere Brain, Box-Cox labor optimizer, DF facets, and phi economy')
+    parser.add_argument('--workshops', action='store_true',
+                        help='Enable Zerg brood-organ workshops and woodcutting/tool bonuses (implies --brains)')
+    parser.add_argument('--skirmish-tactics', action='store_true',
+                        help='Enable minimal Conway/StarCraft RPG voxel-physics tactical substrate')
+    parser.add_argument('--brains-llm', action='store_true',
+                        help='Enable optional local Ollama adapter inside cognitive_ml')
     args = parser.parse_args()
+
+    if getattr(args, 'brains', False) or getattr(args, 'workshops', False):
+        globals()['BRAINS_MAW_ENABLED'] = True
+    if getattr(args, 'workshops', False):
+        globals()['BRAINS_WORKSHOPS_ENABLED'] = True
+    if getattr(args, 'skirmish_tactics', False):
+        globals()['SKIRMISH_TACTICS_ENABLED'] = True
+    if getattr(args, 'brains_llm', False):
+        globals()['BRAINS_LLM_ENABLED'] = True
 
     # Bound the CPU footprint FIRST — torch/BLAS thread pools otherwise grab every core (the sim is
     # small but oversubscribes). Default 2 keeps the machine responsive; --max-cores 0 lifts the cap.

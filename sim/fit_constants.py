@@ -59,8 +59,28 @@ FEASIBLE_MODES = (
 # Globals that must be saved/restored (FC7.4)
 _GUARDED_GLOBALS = (
     'SUN_JITTER_SD', 'SUN_OSC_AMP', 'CAPTURE_TEMP', 'BARGAIN_TEMP',
-    'BARGAIN_ENABLED', 'WAGE_ENABLED', 'CAPTURE_CHANCE'
+    'BARGAIN_ENABLED', 'WAGE_ENABLED', 'CAPTURE_CHANCE',
+    'HYDRO_SOURCES_ENABLED', 'BRAINS_MAW_ENABLED', 'BRAINS_WORKSHOPS_ENABLED',
+    'CASTRUM_PLAYS_ENABLED', 'CASTRUM_DEPLOYMENT_ENABLED',
 )
+
+# Search profile registry (keeps legacy_4 default byte-identical)
+PROFILE_SPECS = {
+    'legacy_4': {
+        'knobs': ('SUN_JITTER_SD', 'SUN_OSC_AMP', 'CAPTURE_TEMP', 'BARGAIN_TEMP'),
+        'bounds': BOUNDS,
+        'baseline': BASELINE_VECTOR,
+    },
+    'brains_df': {
+        'knobs': ('BRAINS_POP_TIER_STEP', 'MAW_BRAIN_INTERVAL', 'HYDRO_FLOW_RATE'),
+        'bounds': {
+            'BRAINS_POP_TIER_STEP': (2.0, 8.0),
+            'MAW_BRAIN_INTERVAL': (10, 50),
+            'HYDRO_FLOW_RATE': (0.15, 0.45),
+        },
+        'baseline': (4.0, 25, 0.25),
+    },
+}
 
 # Module-level run counter (incremented only on checkpoint MISS)
 _EPISODE_RUNS = 0
@@ -390,31 +410,35 @@ def run_search(n_iters=N_ITERS, seeds=None, conn=None):
     if seeds is None:
         seeds = list(range(N_SEEDS))
 
-    # HS1: Proposal RNG is SEPARATE from module random
-    proposer = random.Random(SEARCH_SEED)
+    _saved = _save_globals(sk)
+    try:
+        # HS1: Proposal RNG is SEPARATE from module random
+        proposer = random.Random(SEARCH_SEED)
 
-    # Evaluate baseline
-    incumbent = BASELINE_VECTOR
-    inc_obj, inc_comps = evaluate_candidate(incumbent, seeds, conn)
-    trajectory = [(incumbent, inc_obj)]
+        # Evaluate baseline
+        incumbent = BASELINE_VECTOR
+        inc_obj, inc_comps = evaluate_candidate(incumbent, seeds, conn)
+        trajectory = [(incumbent, inc_obj)]
 
-    # Hill-climb: keep if strictly improved
-    for _ in range(n_iters):
-        cand = _propose(proposer)
-        cand_obj, cand_comps = evaluate_candidate(cand, seeds, conn)
-        if cand_obj > inc_obj:  # STRICTLY greater -> keep (never regress)
-            incumbent, inc_obj, inc_comps = cand, cand_obj, cand_comps
-        trajectory.append((incumbent, inc_obj))
+        # Hill-climb: keep if strictly improved
+        for _ in range(n_iters):
+            cand = _propose(proposer)
+            cand_obj, cand_comps = evaluate_candidate(cand, seeds, conn)
+            if cand_obj > inc_obj:  # STRICTLY greater -> keep (never regress)
+                incumbent, inc_obj, inc_comps = cand, cand_obj, cand_comps
+            trajectory.append((incumbent, inc_obj))
 
-    # Persist final incumbent
-    conn.execute(
-        "INSERT OR REPLACE INTO incumbent "
-        "(id, sun_jitter_sd, sun_osc_amp, capture_temp, bargain_temp, objective) "
-        "VALUES (1,?,?,?,?,?)",
-        (incumbent[0], incumbent[1], incumbent[2], incumbent[3], inc_obj))
-    conn.commit()
+        # Persist final incumbent
+        conn.execute(
+            "INSERT OR REPLACE INTO incumbent "
+            "(id, sun_jitter_sd, sun_osc_amp, capture_temp, bargain_temp, objective) "
+            "VALUES (1,?,?,?,?,?)",
+            (incumbent[0], incumbent[1], incumbent[2], incumbent[3], inc_obj))
+        conn.commit()
 
-    return incumbent, inc_obj, inc_comps, trajectory
+        return incumbent, inc_obj, inc_comps, trajectory
+    finally:
+        _restore_globals(sk, _saved)
 
 
 def _report(base_obj, base_comps, incumbent, inc_obj, inc_comps):

@@ -149,6 +149,11 @@ python sim/sandkings.py --live --fresh
 #  --max-cores N          cap CPU footprint to N cores (default 2; 0 = all cores). Pins affinity +
 #                         torch threads so the sim stays light and the machine responsive
 #  --subjugation / --bargain   opt into the political economy (thralls / full bargain mode)
+#  --brains / --workshops      opt into MAW noosphere Brain, Box-Cox labor optimizer, DF facets,
+#                              phi-ratio colony sizing, and Zerg brood-organ workshops
+#  --skirmish-tactics           opt into minimal RPG voxel-physics (stamina, 3D cover/elevation,
+#                              wounded/downed/aid, parting strikes, max-2 composable feats)
+#  --brains-llm                enable optional local Ollama adapter inside cognitive_ml.py
 #  --log [FILE]           write a per-turn JSONL chronicle (state + drama, every turn)
 #  --log-every N          log every N steps (default 1)
 #  --summarize-every M    every M lines, a local Ollama model writes a saga to <log>.story.md
@@ -169,9 +174,9 @@ A fresh live run prints its active systems, e.g.:
 ```
 
 **Feature toggles:** `--no-neural` (rule-based minds, for hosts without PyTorch) · `--no-web` (detach the
-web console). **Economy (opt-in):** `--subjugation` (capture broken enemies as thralls) · `--bargain` (the
+web console). **Economy & Noosphere/DF/Skirmish (opt-in):** `--subjugation` (capture broken enemies as thralls) · `--bargain` (the
 full political economy — each pair chooses annihilate / subjugate / wage by net extraction; the wage market
-lives inside this mode, supersedes `--subjugation`). **Everything else is baseline & non-optional** — the
+lives inside this mode, supersedes `--subjugation`) · `--brains` (MAW-as-noosphere Brain, Box-Cox labor optimizer, `persona`-blended DF facets, $\phi$-ratio colony sizing) · `--workshops` (implies `--brains`, adds Zerg brood-organ workshops & woodcutting/tool bonuses) · `--skirmish-tactics` (minimal RPG voxel-physics substrate with masked Spawn steering) · `--brains-llm` (optional local Ollama adapter). **Everything else is baseline & non-optional** — the
 brain, food web, hydro, siege, suzerainty, madness, revelation, fauna, dynamic population (colonies breathe
 2–8 with succession) and the rest are always on; the regression battery disables them at the module-gate
 level, not the CLI.

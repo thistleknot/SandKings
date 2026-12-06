@@ -3,6 +3,7 @@
 Spec: docs/specs/SPEC_MAW_BRAINS_DF.md (T2 / T4).
 """
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -11,6 +12,15 @@ import numpy as np
 from unit_facets import DISPOSITION_KEYS, LABOR_ROLES, PREFERENCE_KEYS, UnitFacets
 
 FACET_DIM = len(LABOR_ROLES) * 2 + len(PREFERENCE_KEYS) + len(DISPOSITION_KEYS) + 2
+PHI = (1.0 + math.sqrt(5.0)) / 2.0
+_LOG_PHI = math.log(PHI)
+
+
+def phi_log_utility(amount: float, scale: float = 30.0) -> float:
+    """Inverse log_phi utility: each +1 equal-utility tier costs phi x more."""
+    if amount <= 0.0 or scale <= 0.0:
+        return 0.0
+    return math.log1p(amount / scale) / _LOG_PHI
 
 
 def box_cox_transform(
@@ -121,6 +131,24 @@ class MawDesires:
     labor_bias: np.ndarray = field(default_factory=lambda: np.ones(len(LABOR_ROLES), dtype=np.float64))
     facet_weights: np.ndarray = field(default_factory=_default_facet_labor_matrix)
     quotas: Dict[str, int] = field(default_factory=dict)
+    resource_utility: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+    def update_resource_desires(self, food: float, wood: float, ore_total: float) -> None:
+        """Apply log_phi diminishing returns to colony stockpiles and bias labor."""
+        food_u = phi_log_utility(food, scale=30.0)
+        wood_u = phi_log_utility(wood, scale=10.0)
+        ore_u = phi_log_utility(ore_total, scale=10.0)
+        self.resource_utility = (food_u, wood_u, ore_u)
+        if food_u < 2.0:
+            boost = (2.0 - food_u) * 0.4
+            self.labor_bias[LABOR_ROLES.index("foraging")] += boost
+            self.labor_bias[LABOR_ROLES.index("farming")] += boost * 0.8
+        if wood_u < 1.5 and "woodcutting" in LABOR_ROLES:
+            self.labor_bias[LABOR_ROLES.index("woodcutting")] += (1.5 - wood_u) * 0.4
+        if ore_u < 1.5:
+            self.labor_bias[LABOR_ROLES.index("mining")] += (1.5 - ore_u) * 0.35
+        if wood_u + ore_u >= 1.5:
+            self.labor_bias[LABOR_ROLES.index("crafting")] += min(0.6, 0.2 * (wood_u + ore_u))
 
     def set_goal(self, goal_tag: str) -> None:
         self.goal_tag = str(goal_tag)

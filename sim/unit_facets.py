@@ -5,7 +5,7 @@ Spec: docs/specs/SPEC_MAW_BRAINS_DF.md (T2 / T4).
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 LABOR_ROLES: Tuple[str, ...] = (
     "mining",
@@ -41,6 +41,14 @@ DISPOSITION_KEYS: Tuple[str, ...] = (
     "hard_work",
     "bravery",
     "orderliness",
+)
+
+FEAT_REGISTRY: Tuple[str, ...] = (
+    "PHALANX",
+    "CHARGE",
+    "REACH",
+    "AID_SALVAGE",
+    "CLIMB",
 )
 
 _LABOR_TO_PREF = {
@@ -162,6 +170,14 @@ class UnitFacets:
     thoughts: deque = field(default_factory=lambda: deque(maxlen=8))
     disposition: UnitDisposition = field(default_factory=UnitDisposition)
     assigned_labor: str = "foraging"
+    feats: Tuple[str, ...] = ()
+
+    def add_feat(self, feat: str) -> bool:
+        """Attach up to 2 valid feats from FEAT_REGISTRY."""
+        if feat not in FEAT_REGISTRY or feat in self.feats or len(self.feats) >= 2:
+            return False
+        self.feats = self.feats + (feat,)
+        return True
 
     def add_thought(self, tag: str, valence: float, step: int) -> None:
         val = max(-1.0, min(1.0, float(valence)))
@@ -200,6 +216,7 @@ class UnitFacets:
             "traits": dict(self.disposition.traits),
             "stress": float(self.disposition.stress),
             "assigned_labor": self.assigned_labor,
+            "feats": list(self.feats),
         }
 
     @classmethod
@@ -217,7 +234,72 @@ class UnitFacets:
                 stress=float(data.get("stress", 0.0)),
             ),
             assigned_labor=str(data.get("assigned_labor", "foraging")),
+            feats=tuple(f for f in data.get("feats", ()) if f in FEAT_REGISTRY)[:2],
         )
         for tag, val, st in data.get("thoughts", []):
             obj.thoughts.append(UnitThought(tag=tag, valence=float(val), step=int(st)))
         return obj
+
+
+_EIGEN_TO_DISP = (
+    (-0.35, 0.20, -0.25, 0.15),   # stress_vulnerability
+    (0.30, 0.40, 0.15, -0.10),    # hard_work
+    (0.40, -0.15, 0.35, 0.10),    # bravery
+    (0.25, 0.35, -0.20, 0.40),    # orderliness
+)
+_EIGEN_TO_PREF = (
+    (0.20, -0.30, 0.40, 0.10),    # outdoors
+    (0.15, 0.40, -0.10, 0.30),    # waterworks
+    (0.25, 0.35, 0.10, -0.35),    # mining
+    (-0.20, 0.25, -0.30, 0.40),   # solitary
+    (0.45, -0.20, 0.35, -0.10),   # combat
+)
+
+
+def project_from_eigen(
+    eigen_4d: Sequence[float],
+    caste_bias: Optional[Dict[str, float]] = None,
+    rng=None,
+    randomness: float = 0.15,
+) -> Tuple[UnitDisposition, UnitPreferences]:
+    """Project a 4D hereditary house eigen-vector into DF disposition & preferences."""
+    e = [max(-1.0, min(1.0, float(eigen_4d[i]) if i < len(eigen_4d) else 0.0)) for i in range(4)]
+    bias = caste_bias or {}
+    traits: Dict[str, float] = {}
+    for idx, key in enumerate(DISPOSITION_KEYS):
+        w = _EIGEN_TO_DISP[idx]
+        val = 0.5 + 0.5 * sum(w[j] * e[j] for j in range(4)) + float(bias.get(key, 0.0))
+        if rng is not None and randomness > 0.0:
+            val += rng.uniform(-randomness, randomness)
+        traits[key] = max(0.0, min(1.0, val))
+
+    affinities: Dict[str, float] = {}
+    for idx, key in enumerate(PREFERENCE_KEYS):
+        w = _EIGEN_TO_PREF[idx]
+        val = sum(w[j] * e[j] for j in range(4)) + float(bias.get(key, 0.0))
+        if rng is not None and randomness > 0.0:
+            val += rng.uniform(-randomness, randomness)
+        affinities[key] = max(-1.0, min(1.0, val))
+    return UnitDisposition(traits=traits), UnitPreferences(affinities=affinities)
+
+
+def growth_stress_polarity(facets: UnitFacets) -> float:
+    """Signed [-1, 1] state polarity: positive = Growth, negative = Stress."""
+    return max(-1.0, min(1.0, facets.mean_thought_valence() - float(facets.disposition.stress)))
+
+
+def effective_disposition(facets: UnitFacets) -> Dict[str, float]:
+    """Apply persona-style Growth/Stress polarity shifts to base disposition traits."""
+    pol = growth_stress_polarity(facets)
+    base = dict(facets.disposition.traits)
+    out: Dict[str, float] = {}
+    if pol >= 0.0:
+        for k, v in base.items():
+            out[k] = max(0.0, min(1.0, 0.5 + (v - 0.5) * (1.0 + 0.4 * pol)))
+    else:
+        s = -pol
+        out["stress_vulnerability"] = max(0.0, min(1.0, base.get("stress_vulnerability", 0.5) + 0.30 * s))
+        out["orderliness"] = max(0.0, min(1.0, base.get("orderliness", 0.5) - 0.30 * s))
+        out["hard_work"] = max(0.0, min(1.0, base.get("hard_work", 0.5) + 0.20 * s * (1.0 if base.get("hard_work", 0.5) >= 0.5 else -1.0)))
+        out["bravery"] = max(0.0, min(1.0, base.get("bravery", 0.5) + 0.25 * s * (1.0 if base.get("bravery", 0.5) >= 0.6 else -1.0)))
+    return out

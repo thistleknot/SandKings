@@ -68,6 +68,9 @@ _PALETTE = {
     VoxelType.WEB.value: (210, 210, 220),
     VoxelType.CASTLE.value: (200, 195, 210),   # pale stone monument (K5)
     VoxelType.WATER.value: (40, 90, 200),      # standing water (HYDRO)
+    VoxelType.SHRUB.value: (60, 120, 55),      # growing berry bush
+    VoxelType.SHRUB_RIPE.value: (150, 40, 90), # ripe berries
+    VoxelType.GRANARY.value: (215, 180, 90),   # granary food store
 }
 
 
@@ -128,6 +131,9 @@ def build_state(sim: SandKingsSimulation) -> Dict:
             "agitation": round(float(getattr(colony, 'agitation', 0.0)), 2),    # DP9
             "stage": int(getattr(colony, 'stage', 1)),
             "augment": int(getattr(colony, 'memory_augment', 0)),
+            "brains_goal": str(getattr(getattr(colony, 'maw_desires', None), 'goal_tag', '')),
+            "brood_organs": int(len(getattr(colony, 'brood_organs', None) or [])),
+            "terrain_jobs": int(len(getattr(colony, 'terrain_jobs', None) or [])),
             "currency": round(float(getattr(colony, 'currency', 0.0)), 1),
             "sentiment": round(float(getattr(colony, 'keeper_sentiment', 0.5)), 2),
             # AW1: aware of the "great other" only post-breakout; before that a

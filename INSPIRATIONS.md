@@ -24,6 +24,9 @@ This is the lineage, mapped to the specs and mechanics each one shaped.
 
 ## Games
 
+- **Ant Farm**: the physical glass-walled sand terrarium — tunnels,
+  chambers, and z-slices carved between two panes of glass, watched from
+  the outside as a living cross-section.
 - **SimAnt**: colonies, castes, pheromone trails, the yellow-vs-red
   war for the yard. The pheromone layer (FOOD_TRAIL / DANGER /
   TERRITORY / RALLY) and caste economy are pure SimAnt.
@@ -44,6 +47,11 @@ This is the lineage, mapped to the specs and mechanics each one shaped.
   - `k`/`v` look-and-inspect, follow-creature, and the legend
     (R32-R34); losing is fun -> heat death was declared a bug and
     perpetual drama a requirement (SPEC_TERRARIUM_LIVENESS).
+  - unit facets (skills, tools, preferences, thoughts, stress),
+    Dwarf-Therapist Box-Cox labor optimization, damp/warm dig gates,
+    brood-organ workshops, and high-start / tight-cap $\phi$-ratio
+    colony sizing — documented with code receipts in
+    [docs/inspirations/df.md](docs/inspirations/df.md) (SPEC_MAW_BRAINS_DF).
 - **Stonesense (DFHack)**: the isometric sprite view (R36) — TAB to a
   dimetric projection rendered from purpose-built sprites, exactly
   what stonesense was to DF's glyphs. Ours are procedurally baked
@@ -104,6 +112,14 @@ This is the lineage, mapped to the specs and mechanics each one shaped.
 - **StarCraft's Zerg / Starship Troopers**: the aesthetic north star
   for the insect swarm — a hive that reads as one organism with
   teeth. Resonance (S1) literalizes it: the hive hums as one mind.
+  StarCraft's proven unit primitives (HP, energy/endurance, range,
+  elevation, brood-organ economy) also anchor the RL world model in
+  concrete game rules rather than heuristic crutches.
+- **Conway's Game of Life**: minimal local state-transition rules
+  producing rich, unscripted emergence without Bitter-Lesson bloat.
+- **Magic: The Gathering**: composable card/rule dynamics — small
+  atomic mechanics and traits combining into emergent tactical
+  interactions.
 - **Chess (the user's chess-deep-q repo)**: the RL_FINDINGS became
   design law — bootstrap from the heuristic, never tabula rasa; keep
   learned components small and inspectable; judge the agent by

@@ -56,7 +56,11 @@ _GATE_NAMES = ("CAPTURE_CHANCE", "WAGE_ENABLED", "BARGAIN_ENABLED",
                "SIEGE_ENGINES_ENABLED", "REVELATION_ENABLED", "PRIESTHOOD_ENABLED",
                "AFFORDANCES_ENABLED", "TONGUE_ENABLED", "BREATH_ENABLED", "JLENS_ENABLED",
                "MITE_STORM_ENABLED", "MITE_HERBAL_ENABLED", "COMPREHENSION_RL_ENABLED",
-               "SKIRMISH_ANTENNA_ENABLED", "FLOOD_REFUGEE_ENABLED")
+               "SKIRMISH_ANTENNA_ENABLED", "FLOOD_REFUGEE_ENABLED",
+               "BRAINS_MAW_ENABLED", "BRAINS_LLM_ENABLED", "BRAINS_WORKSHOPS_ENABLED",
+               "SKIRMISH_TACTICS_ENABLED",
+               "CASTRUM_PLAYS_ENABLED", "CASTRUM_DEPLOYMENT_ENABLED", "DYNAMIC_POPULATION",
+               "SUN_JITTER_SD", "SUN_OSC_AMP", "CAPTURE_TEMP", "BARGAIN_TEMP")
 _GATE_DEFAULTS = {n: getattr(sandkings, n) for n in _GATE_NAMES if hasattr(sandkings, n)}
 
 
@@ -69,6 +73,8 @@ def _reset_gates():
     tongue.VOCAB_EXTEND_ENABLED = False              # SPEC_VOCAB_EXTEND: off by default (42-anchor vocab)
     tongue.NEG_SAMPLING = False                      # off ⇒ dense masked-prediction (byte-identical)
     fol_tongue.FOL_TONGUE_ENABLED = False            # SPEC_FOL_TONGUE: off ⇒ bag-of-words Tongue (byte-identical)
+    import neural_hive
+    neural_hive.LEARNED_BASIS_ENABLED = False
 
 
 def _seed():

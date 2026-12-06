@@ -240,3 +240,25 @@ def test_hydro_water_renders():
         sim._hydro_tick()
     png = render_frame_png(sim)
     assert isinstance(png, (bytes, bytearray)) and len(png) > 0
+
+
+def test_hydro_symmetric_jacobi_and_3d_rim_spill():
+    """T15: _hydro_tick uses symmetric lateral equalization and z->z+1 rim spillover with zero RNG."""
+    random.seed(123)
+    np.random.seed(123)
+    sim = SandKingsSimulation(width=32, height=28, depth=12, num_colonies=2)
+    sim.world.voxels[:] = VoxelType.AIR.value
+    sim.world.voxels[:, :, 0] = VoxelType.STONE.value
+    sim.water = np.zeros(sim.world.dimensions, dtype=np.float32)
+    # Pressurized column at z=1 with neighbor z=2 passable
+    sim.water[8, 8, 1] = float(HYDRO_CAP)
+    sim.water[8, 8, 2] = 0.0
+    r_before = random.getstate()
+    n_before = np.random.get_state()[1].copy()
+    sim._hydro_tick()
+    assert random.getstate() == r_before
+    assert np.array_equal(np.random.get_state()[1], n_before)
+    # Symmetric spread in +/-x and +/-y
+    assert abs(float(sim.water[9, 8, 1]) - float(sim.water[7, 8, 1])) < 1e-6
+    assert abs(float(sim.water[8, 9, 1]) - float(sim.water[8, 7, 1])) < 1e-6
+    assert float(sim.water.sum()) > 0.0
