@@ -53,7 +53,7 @@ def in_reach(
     dx = abs(atk_pos[0] - def_pos[0])
     dy = abs(atk_pos[1] - def_pos[1])
     dz = abs(atk_pos[2] - def_pos[2])
-    extended = ("REACH" in atk_feats) or bool(has_spear)
+    extended = ("REACH" in atk_feats) or ("RANGED_SPIT" in atk_feats) or bool(has_spear)
     max_xy = 2 if extended else 1
     max_z = 2 if extended else 1
     return max(dx, dy) <= max_xy and dz <= max_z
@@ -125,7 +125,11 @@ def apply_feat_combat_mods(
     if "CHARGE" in atk_feats and moved_steps >= 2:
         hit_mod += 1
         dmg_mod += 1
+    if "SHARP_CLAWS" in atk_feats:
+        dmg_mod += 1
     if "PHALANX" in def_feats and allied_adj:
+        def_mod += 1
+    if "CHITIN_CARAPACE" in def_feats:
         def_mod += 1
     return hit_mod, dmg_mod, def_mod
 

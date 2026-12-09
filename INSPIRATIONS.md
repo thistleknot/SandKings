@@ -167,6 +167,14 @@ This is the lineage, mapped to the specs and mechanics each one shaped.
 - **The Nile**: inundation agriculture — the oasis overflows, the
   flood that drowns you leaves the silt that feeds you, and dams and
   runoff channels are how a civilization answers (SPEC_WEATHER W1).
+- **Plato's *Republic* (*Nous* / Noosphere & Myth of the Metals)**:
+  inverse headcount-to-intelligence caste scaling — the **Nous / MAW**
+  (`3,072–4,096` params) acts as the rational noosphere setting
+  standing orders; **Gold** (Priests/Prophets, `256–768` params)
+  interprets signs and shapes morale; **Silver** (Warriors/Scouts,
+  `128–192` params) executes masked skirmish tactics; and **Copper**
+  (Workers/Gatherers, `64–160` params) performs labor with tiny
+  per-unit LoRA adaptation.
 
 ## Film & Television
 

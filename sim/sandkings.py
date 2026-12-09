@@ -593,7 +593,8 @@ BRAINS_WORKSHOPS_ENABLED = False    # Zerg brood-organs + woodcutting/tool bonus
 SKIRMISH_TACTICS_ENABLED = False    # Minimal Conway/StarCraft RPG voxel-physics substrate (T18)
 PHI = (1.0 + math.sqrt(5.0)) / 2.0  # golden ratio (~1.618034) for diminishing-returns curves
 BRAINS_START_WORKERS = 6            # DF-style higher starting core when BRAINS_MAW_ENABLED
-BRAINS_UNIT_CAP = 20                # tighter per-colony cap so individual facets matter
+BRAINS_UNIT_CAP = 49                # <=50 total per Maw (1 Maw + 49 Spawn/Managers/Priests)
+BRAINS_MAX_COLONIES = 5             # <=5 Maws active under BRAINS_MAW_ENABLED
 BRAINS_POP_TIER_STEP = 4.0          # +1 equal-utility pop tier every 4 units costs phi x more
 MAW_BRAIN_INTERVAL = 25             # coarse MAW planning / labor-optimization cadence
 
@@ -626,7 +627,16 @@ class _ColonyMawWorld:
     def observe(self):
         food = self.col.maw.food_stored
         threat = 0.8 if self.col.at_war else 0.1
-        txt = f"food-{int(food // 20)} war-{int(self.col.at_war)} units-{len(self.col.units)}"
+        pols = []
+        if self.col.units:
+            import unit_facets as uf
+            for u in self.col.units:
+                f = getattr(u, 'facets', None)
+                if f is not None:
+                    pols.append(uf.growth_stress_polarity(f))
+        mean_pol = (sum(pols) / len(pols)) if pols else 0.0
+        mood = "high" if mean_pol > 0.15 else ("low" if mean_pol < -0.15 else "mid")
+        txt = f"food-{int(food // 20)} war-{int(self.col.at_war)} units-{len(self.col.units)} mood-{mood}"
         return {"pos": self.pos, "adj": {}, "dist": 1, "threat": threat, "text": txt}
 
     def step(self, action):
@@ -1501,6 +1511,7 @@ class ColonyGenome:
     read_reach: int = 3            # SPEC_TONGUE TG1: evolvable n-gram/Markov order of the masked mind (breathing, not a cap)
     eigen_4d: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
     feat_propensities: Tuple[str, ...] = ()
+    maw_flavor: str = ""
 
     # Neural hive mind (Maw brain)
     brain: Optional[HiveMindBrain] = None
@@ -1537,8 +1548,24 @@ class ColonyGenome:
                 float(np.clip(float(v) + np.random.normal(0.0, mutation_rate), -1.0, 1.0))
                 for v in base_eigen
             )
-            if not mutated.feat_propensities:
-                mutated.feat_propensities = ("PHALANX", "AID_SALVAGE")
+            import unit_facets as uf
+            cur_feats = list(mutated.feat_propensities)
+            if not cur_feats:
+                cur_feats = [random.choice(uf.FEAT_REGISTRY), random.choice(uf.FEAT_REGISTRY)]
+            elif random.random() < 0.25:
+                slot_idx = random.randrange(len(cur_feats))
+                cur_feats[slot_idx] = random.choice(uf.FEAT_REGISTRY)
+            # Deduplicate preserving order, max 2
+            dedup = []
+            for ft in cur_feats:
+                if ft in uf.FEAT_REGISTRY and ft not in dedup:
+                    dedup.append(ft)
+            mutated.feat_propensities = tuple(dedup[:2])
+            cur_flavor = getattr(self, 'maw_flavor', '')
+            if not cur_flavor or random.random() < 0.15:
+                mutated.maw_flavor = random.choice(uf.FLAVOR_FEATS)
+            else:
+                mutated.maw_flavor = cur_flavor
 
         # Evolvable brain architecture (EV1): n_nodes and n_layers drift
         from neuroevolution import (BRAIN_DEPTH_MAX, BRAIN_HIDDEN_MAX,
@@ -2733,7 +2760,7 @@ class SandKingsSimulation:
                     d.war_target[cid] = None  # stand down / target resolved
             colony.at_war = d.war_target.get(cid) is not None
 
-            # Maw spawning decisions; war flips the mix
+            # Maw spawning decisions; war flips the mix (or 50/31/17/2 Platonic mix under BRAINS_MAW_ENABLED)
             unit_cap = BRAINS_UNIT_CAP if BRAINS_MAW_ENABLED else UNIT_CAP
             if not colony.units and colony.maw.food_stored >= 3:
                 colony.spawn_unit(UnitType.WORKER, self.step_count)
@@ -2741,15 +2768,35 @@ class SandKingsSimulation:
             elif colony.maw.food_stored > spawn_threshold and len(colony.units) < unit_cap:
                 if random.random() < colony.genome.fertility:
                     roll = random.random()
-                    if colony.at_war:  # SPEC T11 mix: 0.30 W / 0.60 S / 0.10 C
-                        # RAID posture presses harder: 0.20 W / 0.70 S (T26)
-                        worker_cut = 0.20 if posture == "RAID" else 0.30
-                        unit_type = (UnitType.WORKER if roll < worker_cut else
-                                     UnitType.SOLDIER if roll < 0.90 else UnitType.SCOUT)
-                    else:              # peacetime: 0.60 W / 0.25 S / 0.15 C
-                        unit_type = (UnitType.WORKER if roll < 0.60 else
-                                     UnitType.SOLDIER if roll < 0.85 else UnitType.SCOUT)
-                    colony.spawn_unit(unit_type, self.step_count)
+                    if BRAINS_MAW_ENABLED:
+                        # 50% Copper Workers, 31% Silver Warriors/Scouts, 17% Gold Priests, 2% Managers
+                        if roll < 0.50:
+                            u = colony.spawn_unit(UnitType.WORKER, self.step_count)
+                            if u is not None:
+                                u.caste_tier = "copper"
+                        elif roll < 0.81:
+                            ut = UnitType.SOLDIER if roll < 0.72 else UnitType.SCOUT
+                            u = colony.spawn_unit(ut, self.step_count)
+                            if u is not None:
+                                u.caste_tier = "silver"
+                        elif roll < 0.98:
+                            u = colony.spawn_unit(UnitType.SCOUT, self.step_count)
+                            if u is not None:
+                                u.caste_tier = "gold"
+                        else:
+                            u = colony.spawn_unit(UnitType.WORKER, self.step_count)
+                            if u is not None:
+                                u.caste_tier = "manager"
+                    else:
+                        if colony.at_war:  # SPEC T11 mix: 0.30 W / 0.60 S / 0.10 C
+                            # RAID posture presses harder: 0.20 W / 0.70 S (T26)
+                            worker_cut = 0.20 if posture == "RAID" else 0.30
+                            unit_type = (UnitType.WORKER if roll < worker_cut else
+                                         UnitType.SOLDIER if roll < 0.90 else UnitType.SCOUT)
+                        else:              # peacetime: 0.60 W / 0.25 S / 0.15 C
+                            unit_type = (UnitType.WORKER if roll < 0.60 else
+                                         UnitType.SOLDIER if roll < 0.85 else UnitType.SCOUT)
+                        colony.spawn_unit(unit_type, self.step_count)
             
             # K5: track sustained prosperity for autonomous castle-building. A
             # house durably richer than the war-chest raises a castle on its own
@@ -10095,6 +10142,9 @@ class SandKingsSimulation:
             facets.preferences = pref
             for ft in getattr(col.genome, 'feat_propensities', ()):
                 facets.add_feat(ft)
+            flav = getattr(col.genome, 'maw_flavor', '')
+            if flav:
+                facets.add_feat(flav)
         uid = int(getattr(unit, 'unit_id', 0))
         if unit.unit_type == UnitType.SOLDIER:
             facets.skills.practice('combat', 0.25)
@@ -10191,8 +10241,30 @@ class SandKingsSimulation:
             )
 
             if colony.units:
+                import unit_facets as uf
                 facets_list = [self._ensure_unit_facets(u) for u in colony.units]
-                assign = lo.optimize_labors(facets_list, colony.maw_desires)
+                organs = getattr(colony, 'brood_organs', None) or []
+                for u, f in zip(colony.units, facets_list):
+                    last_step = f.thoughts[-1].step if f.thoughts else -100
+                    if getattr(u, 'poisoned_until', 0) > self.step_count and (self.step_count - last_step) >= 15:
+                        f.add_thought('UNDER_PRESSURE', -0.5, self.step_count)
+                    elif organs and (self.step_count - last_step) >= 25:
+                        ux, uy, uz = u.position
+                        if any(abs(o.pos[0] - ux) + abs(o.pos[1] - uy) + abs(o.pos[2] - uz) <= 4 for o in organs):
+                            f.add_thought('WELL_FED', 0.35, self.step_count)
+                    eff = uf.effective_disposition(f)
+                    pol = uf.growth_stress_polarity(f)
+                    if f.disposition.stress > 0.85 or (pol < -0.75 and eff.get('stress_vulnerability', 0.5) > 0.7):
+                        u.retreating = True
+                        if SKIRMISH_TACTICS_ENABLED:
+                            u.tactical_state = 'SHAKEN'
+                allowed = [
+                    ("combat", "crafting") if u.unit_type == UnitType.SOLDIER
+                    else (("foraging", "mining", "woodcutting") if u.unit_type == UnitType.SCOUT
+                          else ("mining", "masonry", "woodcutting", "operate_pump", "haul_water", "farming", "foraging", "crafting"))
+                    for u in colony.units
+                ]
+                assign = lo.optimize_labors(facets_list, colony.maw_desires, allowed_roles_per_unit=allowed)
                 mapped = {}
                 for idx, role in assign.items():
                     u = colony.units[idx]
@@ -10255,12 +10327,18 @@ class SandKingsSimulation:
             ts.ensure_tactical_fields(unit)
             unit.braced = False
             ts.regen_stamina(unit, 0.5)
+            moved_recently = getattr(unit, '_last_pos', None) not in (None, unit.position)
+            unit._last_pos = unit.position
+            has_spear = (getattr(unit, 'weapon_expires', 0) > self.step_count) or ('spear' in facets.items.items)
+            from politics import hostile as _is_hostile
             enemies_in_reach = []
             for other in self.colonies:
                 if other.colony_id == colony.colony_id or not other.is_alive():
                     continue
+                if not _is_hostile(self, colony.colony_id, other.colony_id):
+                    continue
                 for eu in other.units:
-                    if getattr(eu, 'health', 0) > 0 and ts.in_reach(unit.position, eu.position, facets.feats, getattr(unit, 'weapon_expires', 0) > self.step_count):
+                    if getattr(eu, 'health', 0) > 0 and ts.in_reach(unit.position, eu.position, facets.feats, has_spear):
                         enemies_in_reach.append(eu)
             downed_adj = [au for au in colony.units if au is not unit and getattr(au, 'tactical_state', 'READY') == 'DOWNED'
                           and max(abs(au.position[0] - x), abs(au.position[1] - y)) <= 1 and abs(au.position[2] - z) <= 1]
@@ -10269,7 +10347,7 @@ class SandKingsSimulation:
                 has_enemy_in_reach=bool(enemies_in_reach),
                 has_downed_adj=bool(downed_adj),
                 has_work_adj=has_work_adj,
-                can_charge=(getattr(unit, 'stamina', 0.0) >= 2.0),
+                can_charge=(getattr(unit, 'stamina', 0.0) >= 2.0 and moved_recently),
             )
             _step_vec, verb = ss.select_masked_action(out, mask)
             if verb == "AID_SUBDUE" and downed_adj:
@@ -10282,13 +10360,17 @@ class SandKingsSimulation:
                 ts.regen_stamina(unit, 1.5)
             elif verb in ("STRIKE", "CHARGE") and enemies_in_reach:
                 target = enemies_in_reach[0]
-                moved = 2 if (verb == "CHARGE" and ts.spend_stamina(unit, 2.0)) else 0
+                moved = 2 if (verb == "CHARGE" and moved_recently and ts.spend_stamina(unit, 2.0)) else 0
                 elev, cov = ts.cover_and_elevation_mods(self.world, unit.position, target.position)
-                h_mod, d_mod, def_mod = ts.apply_feat_combat_mods(facets.feats, (), moved_steps=moved)
-                ok, _ = ts.resolve_dc_check(random, elev + h_mod + ts.wounded_penalty(unit), 10 + cov + def_mod)
+                def_feats = getattr(getattr(target, 'facets', None), 'feats', ())
+                h_mod, d_mod, def_mod = ts.apply_feat_combat_mods(facets.feats, def_feats, moved_steps=moved)
+                item_combat = int(round(facets.items.bonus_for('combat') * 2.0))
+                ok, _ = ts.resolve_dc_check(random, elev + h_mod + item_combat + ts.wounded_penalty(unit), 10 + cov + def_mod)
                 if ok:
-                    dmg = max(1, int(getattr(unit, 'attack', 2)) + d_mod - cov)
+                    dmg = max(1, int(getattr(unit, 'attack', 2)) + d_mod + (1 if 'spear' in facets.items.items else 0) - cov)
                     target.health = max(0, target.health - dmg)
+                    if 'VENOM_SECRET' in facets.feats:
+                        target.poisoned_until = max(getattr(target, 'poisoned_until', 0), self.step_count + 3)
                     ts.update_tactical_state(target)
                     net.update_local(st, reward=0.6)
                 return True
@@ -10322,9 +10404,11 @@ class SandKingsSimulation:
                         facets.add_thought('WORK_COMPLETED', 0.25, self.step_count)
                         net.update_local(st, reward=0.4)
                         return True
-            # Tend nearby Zerg Brood-Organs (TOOL_GLAND, HYDRO_SIPHON, MORPH_CHAMBER)
+            # Tend nearby Zerg Brood-Organs (rate-limited; never preempt carrying haulers)
             organs = getattr(colony, 'brood_organs', None)
-            if organs:
+            if (organs and getattr(unit, 'carrying', None) is None
+                    and (facets.assigned_labor in ('crafting', 'operate_pump', 'foraging')
+                         or (self.step_count + getattr(unit, 'unit_id', 0)) % 3 == 0)):
                 import workshops as ws
                 goal_tag = getattr(getattr(colony, 'maw_desires', None), 'goal_tag', 'balanced')
                 for organ in organs:
@@ -10352,6 +10436,10 @@ class SandKingsSimulation:
                                         self.water[nx, ny, nz] += min(room, lift * 0.15)
                                         break
                         if ev is not None:
+                            if str(ev).startswith("morph:") and (getattr(colony, 'salvage', 0) > 0 or any(getattr(colony, 'ore', {}).values())):
+                                txp = getattr(colony, 'tech_xp', None)
+                                if isinstance(txp, dict):
+                                    txp['masonry'] = min(1.0, float(txp.get('masonry', 0.0)) + 0.02)
                             facets.add_thought('WORK_COMPLETED', 0.35, self.step_count)
                             net.update_local(st, reward=0.5)
                             return True
@@ -10476,6 +10564,18 @@ class SandKingsSimulation:
             # (2) Haul carried ore home
             if not acted:
                 acted = self._haul_step(unit, colony)
+
+            # (2b) MAW assigned_labor dispatch before default waterfall (T22)
+            if not acted and BRAINS_MAW_ENABLED and getattr(unit, 'facets', None) is not None:
+                role = unit.facets.assigned_labor
+                if role == 'mining':
+                    acted = self._mine_step(unit, colony)
+                elif role == 'farming':
+                    acted = self._farm_step(unit, colony)
+                elif role == 'masonry':
+                    acted = self._try_build(unit, colony)
+                elif role in ('operate_pump', 'haul_water'):
+                    acted = self._dike_step(unit, colony) or self._channel_step(unit, colony)
 
             # (3) Continue an adjacent valid mine
             if not acted:

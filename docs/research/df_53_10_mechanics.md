@@ -108,4 +108,5 @@ Reproduce a string hit: `grep -a "<offset>|" .tmp/df_strings.txt`.
 
 ## Next work item (highest-ranked untested)
 
-The binary-logic half of all six areas (formulas, thresholds, damp/warm tile tests) is **NOT TESTED**, not "absent". Blocker: `rea` has no analysis backend. Fix: install a full JDK 21+ and Ghidra 12.1.x, set `GHIDRA_INSTALL_DIR`, reopen the exe, then use the string offsets above as anchors: `160C6C0`/`160C6F8` (dig cancel), `15BA6E0`/`16598F0` (tantrum / lost to stress), `1661248` (stress vulnerability), `16628F0` (EVAPORATES). Alternative with no decompiler: take the 53.x `df-structures` repo for enum layouts, which would settle skill, thought, facet, and value enums.
+- **Ghidra 12.1.4 Extraction Complete (2026-12-08):** Configured `GHIDRA_INSTALL_DIR=C:\tools\rea-deps\ghidra\ghidra_12.1.4_PUBLIC` and `JAVA_HOME=C:\tools\rea-deps\jdk\jdk-21.0.12.1+1`, imported `Dwarf Fortress.exe` into `H:\Games\Dwarf Fortress\df_53_10_win\rea_extracted\ghidra_proj\df_proj`, and decompiled **29 functions** across all 6 categories (`water_works.c`: 6, `terrain_modification.c`: 2, `skills.c`: 8, `preferences.c`: 4, `thoughts.c`: 7, `dispositions.c`: 2).
+- **Extracted Summary:** `H:\Games\Dwarf Fortress\df_53_10_win\rea_extracted\features.md` and `manifest.json`.

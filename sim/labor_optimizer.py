@@ -198,6 +198,7 @@ def optimize_labors(
     units_facets: Sequence[UnitFacets],
     desires: MawDesires,
     quotas: Optional[Dict[str, int]] = None,
+    allowed_roles_per_unit: Optional[Sequence[Sequence[str]]] = None,
 ) -> Dict[int, str]:
     """Assign each unit index to its highest-suitability labor subject to MAW quotas."""
     n = len(units_facets)
@@ -209,7 +210,10 @@ def optimize_labors(
     # Sort all (score, unit_idx, labor_idx) pairs descending for stable greedy matching
     pairs: List[Tuple[float, int, int]] = []
     for u_idx in range(n):
+        allowed = set(allowed_roles_per_unit[u_idx]) if allowed_roles_per_unit is not None and u_idx < len(allowed_roles_per_unit) else None
         for l_idx in range(len(LABOR_ROLES)):
+            if allowed is not None and LABOR_ROLES[l_idx] not in allowed:
+                continue
             pairs.append((float(scores[u_idx, l_idx]), u_idx, l_idx))
     pairs.sort(key=lambda item: item[0], reverse=True)
 
@@ -230,7 +234,12 @@ def optimize_labors(
     # Fallback if tight quotas leave any unit unassigned
     for u_idx in range(n):
         if u_idx not in assigned:
-            best_l = int(np.argmax(scores[u_idx]))
+            allowed = set(allowed_roles_per_unit[u_idx]) if allowed_roles_per_unit is not None and u_idx < len(allowed_roles_per_unit) else None
+            best_l = max(
+                (i for i in range(len(LABOR_ROLES)) if allowed is None or LABOR_ROLES[i] in allowed),
+                key=lambda i: float(scores[u_idx, i]),
+                default=int(np.argmax(scores[u_idx])),
+            )
             assigned[u_idx] = LABOR_ROLES[best_l]
 
     return assigned

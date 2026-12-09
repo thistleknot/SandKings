@@ -65,6 +65,20 @@ class TestBrainsMawDf(unittest.TestCase):
         self.assertTrue(hasattr(respawned.genome, "eigen_4d"))
         self.assertIn(2, getattr(sim, "_spawn_subnetworks", {}))
 
+    def test_maw_flavor_venom_and_50_cap(self):
+        sk.BRAINS_MAW_ENABLED = True
+        sk.SKIRMISH_TACTICS_ENABLED = True
+        self.assertEqual(sk.BRAINS_UNIT_CAP, 49)
+        self.assertEqual(sk.BRAINS_MAX_COLONIES, 5)
+        random.seed(7)
+        np.random.seed(7)
+        sim = sk.SandKingsSimulation(width=32, height=28, depth=12, num_colonies=2)
+        sim.colonies[0].genome.maw_flavor = "VENOM_SECRET"
+        u0 = sim.colonies[0].units[0]
+        u0.facets = None
+        f0 = sim._ensure_unit_facets(u0)
+        self.assertIn("VENOM_SECRET", f0.feats)
+
 
 if __name__ == "__main__":
     unittest.main()

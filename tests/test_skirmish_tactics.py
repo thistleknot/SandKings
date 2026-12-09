@@ -71,6 +71,39 @@ class TestSkirmishTactics(unittest.TestCase):
         self.assertEqual(u.health, 1)
         self.assertEqual(u.tactical_state, "WOUNDED")
 
+    def test_spear_item_reach_and_hostile_guard(self):
+        sk.BRAINS_MAW_ENABLED = True
+        sk.SKIRMISH_TACTICS_ENABLED = True
+        random.seed(12)
+        np.random.seed(12)
+        sim = sk.SandKingsSimulation(width=32, height=28, depth=12, num_colonies=2)
+        c0, c1 = sim.colonies[0], sim.colonies[1]
+        u0 = c0.units[0]
+        u1 = c1.units[0]
+        u0.position = (10, 10, 5)
+        u1.position = (12, 10, 5)  # dist 2 -> requires REACH or 'spear' item
+        f0 = sim._ensure_unit_facets(u0)
+        f0.items.add("spear")
+        # Truce: must not strike non-hostile rival
+        sim._diplomacy().truce_until[frozenset((0, 1))] = 100
+        hp_before = u1.health
+        sim._step_spawn_subnetwork(u0, c0)
+        self.assertEqual(u1.health, hp_before)
+        # Hostile (no truce): 'spear' item extends reach to dist 2
+        sim._diplomacy().truce_until[frozenset((0, 1))] = 0
+        self.assertTrue(ts.in_reach(u0.position, u1.position, f0.feats, has_spear=('spear' in f0.items.items)))
+
+    def test_ga_feat_propensities_mutation(self):
+        sk.SKIRMISH_TACTICS_ENABLED = True
+        random.seed(7)
+        np.random.seed(7)
+        g = sk.ColonyGenome()
+        seen = set()
+        for _ in range(15):
+            g = g.mutate(0.15)
+            seen.update(g.feat_propensities)
+        self.assertTrue(len(seen) >= 2)
+
 
 if __name__ == "__main__":
     unittest.main()

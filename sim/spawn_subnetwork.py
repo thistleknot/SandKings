@@ -30,6 +30,19 @@ _TERRAIN_FEAT_DIM = 5     # air, solid, water_depth, food_near, danger_near
 _FACET_SUMMARY_DIM = 4    # skill_for_labor, item_bonus, stress, bravery
 SPAWN_INPUT_DIM = _PHEROMONE_FEAT_DIM + _TERRAIN_FEAT_DIM + len(LABOR_ROLES) + _FACET_SUMMARY_DIM
 SPAWN_OUTPUT_DIM = 6      # [move_dx, move_dy, work_urge, build_urge, forage_urge, combat_urge]
+CASTE_PARAM_BINS = {
+    "copper": (64, 160),
+    "silver": (128, 192),
+    "manager": (256, 512),
+    "gold": (256, 768),
+    "nous": (3072, 4096),
+}
+
+
+def align_to_32(val: float, lo: int, hi: int) -> int:
+    """Round Gaussian-evolved parameter count to nearest 32 within [lo, hi] for CUDA stacking."""
+    rounded = int(round(float(val) / 32.0) * 32)
+    return max(int(lo), min(int(hi), rounded))
 TACTICAL_VERBS: Tuple[str, ...] = (
     "STEP",
     "WORK",
@@ -50,6 +63,8 @@ class AppendageState:
     last_hidden: Optional[np.ndarray] = None
     last_output: np.ndarray = field(default_factory=lambda: np.zeros(SPAWN_OUTPUT_DIM, dtype=np.float32))
     eligibility: float = 0.0
+    lora_a: Optional[np.ndarray] = None
+    lora_b: Optional[np.ndarray] = None
 
 
 def sense_local_pheromones(
@@ -133,15 +148,43 @@ def emit_task_pheromone(
 
 
 class SpawnSubnetwork:
-    """Interconnected lightweight micro-network for individual Spawn units."""
+    """Interconnected lightweight micro-network for individual Spawn units (+ optional LoRA)."""
 
-    def __init__(self, seed: int = 17, hidden_dim: int = 16, lr: float = 0.02):
+    def __init__(
+        self,
+        seed: int = 17,
+        hidden_dim: int = 16,
+        lr: float = 0.02,
+        caste: Optional[str] = None,
+        param_budget: Optional[int] = None,
+        lora_rank: int = 0,
+    ):
         rng = np.random.default_rng(seed)
-        self.w1 = rng.normal(0.0, 0.25, size=(SPAWN_INPUT_DIM, hidden_dim)).astype(np.float32)
-        self.b1 = np.zeros(hidden_dim, dtype=np.float32)
-        self.w2 = rng.normal(0.0, 0.25, size=(hidden_dim, SPAWN_OUTPUT_DIM)).astype(np.float32)
+        in_dim = SPAWN_INPUT_DIM
+        if caste in CASTE_PARAM_BINS:
+            lo, hi = CASTE_PARAM_BINS[caste]
+            target = align_to_32(param_budget if param_budget is not None else (lo + hi) * 0.5, lo, hi)
+            # Compress input projection if needed so (in_dim * h + h + h * out + out) fits [lo, hi] & %32==0
+            in_dim = 10 if caste == "copper" else (16 if caste == "silver" else SPAWN_INPUT_DIM)
+            # Solve h so total params (base + LoRA) stays within [lo, hi]
+            denom = in_dim + SPAWN_OUTPUT_DIM + 1 + max(0, int(lora_rank))
+            num = target - SPAWN_OUTPUT_DIM - max(0, int(lora_rank)) * SPAWN_OUTPUT_DIM
+            hidden_dim = max(4, num // denom)
+        self.in_dim = int(in_dim)
+        self.hidden_dim = int(hidden_dim)
+        self.caste = caste or "default"
+        self.lora_rank = int(max(0, lora_rank))
+        self.w1 = rng.normal(0.0, 0.25, size=(self.in_dim, self.hidden_dim)).astype(np.float32)
+        self.b1 = np.zeros(self.hidden_dim, dtype=np.float32)
+        self.w2 = rng.normal(0.0, 0.25, size=(self.hidden_dim, SPAWN_OUTPUT_DIM)).astype(np.float32)
         self.b2 = np.zeros(SPAWN_OUTPUT_DIM, dtype=np.float32)
         self.lr = float(lr)
+
+    def param_count(self) -> int:
+        """Total trainable parameters (aligned to caste budget)."""
+        base = self.w1.size + self.b1.size + self.w2.size + self.b2.size
+        lora = self.lora_rank * (self.hidden_dim + SPAWN_OUTPUT_DIM) if self.lora_rank > 0 else 0
+        return int(base + lora)
 
     def encode_input(
         self,
@@ -167,9 +210,15 @@ class SpawnSubnetwork:
         return np.clip(np.nan_to_num(x, nan=0.0, posinf=5.0, neginf=-5.0), -5.0, 5.0)
 
     def forward(self, x: np.ndarray, state: Optional[AppendageState] = None) -> np.ndarray:
-        x_clean = np.clip(np.nan_to_num(x, nan=0.0, posinf=5.0, neginf=-5.0), -5.0, 5.0)
+        x_clean = np.clip(np.nan_to_num(x[: self.in_dim], nan=0.0, posinf=5.0, neginf=-5.0), -5.0, 5.0)
         h = np.tanh(x_clean @ self.w1 + self.b1)
-        out = np.tanh(h @ self.w2 + self.b2)
+        logits = h @ self.w2 + self.b2
+        if state is not None and self.lora_rank > 0:
+            if state.lora_a is None or state.lora_a.shape != (self.hidden_dim, self.lora_rank):
+                state.lora_a = np.zeros((self.hidden_dim, self.lora_rank), dtype=np.float32)
+                state.lora_b = np.ones((self.lora_rank, SPAWN_OUTPUT_DIM), dtype=np.float32) * 0.05
+            logits = logits + (h @ state.lora_a) @ state.lora_b
+        out = np.tanh(logits)
         if state is not None:
             state.last_input = x_clean
             state.last_hidden = h
@@ -178,11 +227,16 @@ class SpawnSubnetwork:
         return out
 
     def update_local(self, state: AppendageState, reward: float) -> None:
-        """Fast local eligibility/Hebbian-like weight nudge (zero autograd overhead)."""
+        """Fast local eligibility/Hebbian-like weight nudge (+ per-unit LoRA accommodation)."""
         if state.last_hidden is None or abs(reward) < 1e-6:
             return
         r = max(-1.0, min(1.0, float(reward)))
         scale = self.lr * r * max(0.1, state.eligibility)
+        if self.lora_rank > 0 and state.lora_a is not None and state.lora_b is not None:
+            grad_b = np.outer(state.last_hidden @ state.lora_a, state.last_output) * scale
+            grad_a = np.outer(state.last_hidden, state.last_output @ state.lora_b.T) * scale
+            state.lora_b = np.clip(state.lora_b + grad_b, -1.5, 1.5)
+            state.lora_a = np.clip(state.lora_a + grad_a, -1.5, 1.5)
         delta_w2 = np.outer(state.last_hidden, state.last_output) * scale
         self.w2 = np.clip(self.w2 + delta_w2, -2.5, 2.5)
         state.eligibility *= 0.5
@@ -223,6 +277,63 @@ class SpawnSubnetwork:
         w2 = np.clip(w2 + g.normal(0.0, rate, size=w2.shape), -2.5, 2.5)
         child.set_weights((w1, b1, w2, b2))
         return child
+
+
+def trivium_target(
+    td_return: float,
+    local_val: float,
+    outcome: float,
+    triv: Tuple[float, float, float] = (0.34, 0.33, 0.33),
+) -> float:
+    """Compound Trivium RL target: a*lambda_return + b*local_val + c*outcome (chess-deep-q)."""
+    a, b, c = triv
+    return float(a * float(td_return) + b * float(local_val) + c * float(outcome))
+
+
+class MawNoosphereNet:
+    """Nous/Noosphere macro net (3,072-4,096 params, 32-aligned for CUDA stacking)."""
+
+    def __init__(self, obs_dim: int = 39, param_budget: int = 3584, out_dim: int = 16, seed: int = 7):
+        lo, hi = CASTE_PARAM_BINS["nous"]
+        target = align_to_32(param_budget, lo, hi)
+        denom = obs_dim + out_dim + 1
+        h = max(32, align_to_32((target - out_dim) / denom, 32, 96))
+        rng = np.random.default_rng(seed)
+        self.obs_dim = obs_dim
+        self.hidden_dim = h
+        self.out_dim = out_dim
+        self.w1 = rng.normal(0.0, 0.2, size=(obs_dim, h)).astype(np.float32)
+        self.b1 = np.zeros(h, dtype=np.float32)
+        self.w2 = rng.normal(0.0, 0.2, size=(h, out_dim)).astype(np.float32)
+        self.b2 = np.zeros(out_dim, dtype=np.float32)
+
+    def param_count(self) -> int:
+        return int(self.w1.size + self.b1.size + self.w2.size + self.b2.size)
+
+    def forward(self, obs: np.ndarray) -> np.ndarray:
+        x = np.clip(np.nan_to_num(obs[: self.obs_dim], nan=0.0, posinf=5.0, neginf=-5.0), -5.0, 5.0)
+        return np.tanh(np.tanh(x @ self.w1 + self.b1) @ self.w2 + self.b2)
+
+
+try:
+    import _native as _rust_sim  # optional rust_sim cdylib (T27)
+except ImportError:
+    _rust_sim = None
+
+
+def batch_forward_caste(
+    x_batch: np.ndarray,
+    w1: np.ndarray,
+    b1: np.ndarray,
+    w2: np.ndarray,
+    b2: np.ndarray,
+) -> np.ndarray:
+    """Batched forward pass over stacked 32-aligned caste tensors (Rust if built, else NumPy)."""
+    xb = np.asarray(x_batch, dtype=np.float32)
+    if _rust_sim is not None and hasattr(_rust_sim, "batch_caste_forward"):
+        res = _rust_sim.batch_caste_forward(xb.tolist(), w1.tolist(), b1.tolist(), w2.tolist(), b2.tolist())
+        return np.asarray(res, dtype=np.float32)
+    return np.tanh(np.tanh(xb @ w1 + b1) @ w2 + b2)
 
 
 def legal_action_mask(

@@ -95,6 +95,32 @@ class TestSpawnSubnetwork(unittest.TestCase):
         _, verb_atk = ss.select_masked_action(out, mask_atk)
         self.assertEqual(verb_atk, "CHARGE")
 
+    def test_caste_32_aligned_bins_lora_and_nous_net(self):
+        for caste, (lo, hi) in (("copper", (64, 160)), ("silver", (128, 192)),
+                                ("manager", (256, 512)), ("gold", (256, 768))):
+            net = ss.SpawnSubnetwork(seed=5, caste=caste, lora_rank=2)
+            p = net.param_count()
+            self.assertGreaterEqual(p, lo)
+            self.assertLessEqual(p, hi)
+            st = ss.AppendageState()
+            x = np.ones(ss.SPAWN_INPUT_DIM, dtype=np.float32) * 0.1
+            out = net.forward(x, st)
+            self.assertEqual(out.shape, (ss.SPAWN_OUTPUT_DIM,))
+            net.update_local(st, reward=0.8)
+            self.assertIsNotNone(st.lora_a)
+
+        nous = ss.MawNoosphereNet(obs_dim=39, param_budget=3584, seed=7)
+        np_cnt = nous.param_count()
+        self.assertGreaterEqual(np_cnt, 3072)
+        self.assertLessEqual(np_cnt, 4096)
+        self.assertEqual(nous.hidden_dim % 32, 0)
+
+        xb = np.ones((4, net.in_dim), dtype=np.float32) * 0.1
+        yb = ss.batch_forward_caste(xb, net.w1, net.b1, net.w2, net.b2)
+        self.assertEqual(yb.shape, (4, ss.SPAWN_OUTPUT_DIM))
+        self.assertTrue(np.all(np.isfinite(yb)))
+        self.assertAlmostEqual(ss.trivium_target(1.0, 0.5, 0.0, (0.34, 0.33, 0.33)), 0.505, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

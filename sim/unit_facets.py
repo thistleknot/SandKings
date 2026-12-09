@@ -49,6 +49,17 @@ FEAT_REGISTRY: Tuple[str, ...] = (
     "REACH",
     "AID_SALVAGE",
     "CLIMB",
+    "VENOM_SECRET",
+    "RANGED_SPIT",
+    "SHARP_CLAWS",
+    "CHITIN_CARAPACE",
+)
+
+FLAVOR_FEATS: Tuple[str, ...] = (
+    "VENOM_SECRET",
+    "RANGED_SPIT",
+    "SHARP_CLAWS",
+    "CHITIN_CARAPACE",
 )
 
 _LABOR_TO_PREF = {
