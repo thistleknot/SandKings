@@ -1512,6 +1512,7 @@ class ColonyGenome:
     eigen_4d: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
     feat_propensities: Tuple[str, ...] = ()
     maw_flavor: str = ""
+    inheritance_fraction: float = 0.5
 
     # Neural hive mind (Maw brain)
     brain: Optional[HiveMindBrain] = None
@@ -1543,7 +1544,11 @@ class ColonyGenome:
         base_eigen = getattr(self, 'eigen_4d', (0.0, 0.0, 0.0, 0.0))
         mutated.eigen_4d = base_eigen
         mutated.feat_propensities = tuple(getattr(self, 'feat_propensities', ()))
+        mutated.inheritance_fraction = float(getattr(self, 'inheritance_fraction', 0.5))
         if BRAINS_MAW_ENABLED or SKIRMISH_TACTICS_ENABLED:
+            mutated.inheritance_fraction = float(
+                np.clip(mutated.inheritance_fraction + np.random.normal(0.0, mutation_rate), 0.0, 1.0)
+            )
             mutated.eigen_4d = tuple(
                 float(np.clip(float(v) + np.random.normal(0.0, mutation_rate), -1.0, 1.0))
                 for v in base_eigen
@@ -1734,6 +1739,7 @@ class Maw:
         self.spawn_queue = deque()
         self.alive = True
         self.fleeing = False  # set while migrating away from attackers (SPEC T15)
+        self._id_alloc = None
     
     def spawn_unit(self, unit_type: UnitType) -> Optional[SandKing]:
         """Spawn worker/soldier, costs food"""
@@ -1741,6 +1747,8 @@ class Maw:
         if self.food_stored >= cost[unit_type]:
             self.food_stored -= cost[unit_type]
             unit = SandKing(self.colony_id, self.position, unit_type)
+            if getattr(self, '_id_alloc', None) is not None:
+                unit.unit_id = int(self._id_alloc())
             
             # Assign neural layer if colony uses neural AI
             if NEURAL_AVAILABLE and hasattr(self, 'genome') and self.genome.use_neural:
@@ -2271,8 +2279,7 @@ class SandKingsSimulation:
         self._storm_wind = (1, 0)              # per-storm prevailing direction
 
         # Initialize colonies with random count (3-5) and positions
-        global _UNIT_SERIAL
-        _UNIT_SERIAL = itertools.count(1)
+        self.next_unit_id = 1
         self._spawn_colonies(num_colonies)
         # Bounded pool (Phase 6): pad the slot pool to MAX_COLONIES with DORMANT
         # placeholders. A DORMANT slot is a not-alive Colony (maw.alive=False) with
@@ -2384,6 +2391,7 @@ class SandKingsSimulation:
             genome.resilience = random.uniform(0.0, 0.3)  # Defense weaker
             
             colony = Colony(i, positions[i], genome)
+            colony.maw._id_alloc = self._alloc_unit_id
             from chronicle import make_house_name
             colony.house = make_house_name()  # D1: the founding houses
             self.colonies.append(colony)
@@ -3051,6 +3059,22 @@ class SandKingsSimulation:
         if not hasattr(self, 'chronicle'):
             self.chronicle = []
         return self.chronicle
+
+    def _alloc_unit_id(self) -> int:
+        """Allocate a simulation-local monotonically increasing unit id."""
+        uid = int(getattr(self, 'next_unit_id', 1))
+        self.next_unit_id = uid + 1
+        return uid
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["story_log"] = None
+        try:
+            import neat
+            state["neat_registry_state"] = neat.snapshot_registry()
+        except Exception:
+            pass
+        return state
 
     def _house_epithets(self) -> Dict[str, str]:
         """Earned epithets by house name (D2); checkpoint-guarded."""
@@ -5196,6 +5220,19 @@ class SandKingsSimulation:
             self._log_event(f"House {self._house_name(victor)} plunders the"
                             f" secrets of fallen House {self._house_name(fallen)}")
 
+    def _cultural_tech_transfer(self, giver: Colony, taker: Colony, tech: str) -> float:
+        """Compute comprehension- and Gold-specialist-gated fidelity for cultural tech transfer (#4F)."""
+        if not hasattr(taker, 'tech_xp') or taker.tech_xp is None:
+            taker.tech_xp = {}
+        fidelity = 1.0
+        if TONGUE_ENABLED:
+            comp = float(self._tongue().comprehension(taker.colony_id))
+            has_gold = any(getattr(u, 'caste_tier', '') == 'gold' for u in getattr(taker, 'units', ()))
+            fidelity = min(1.2, max(0.25, comp + (0.15 if has_gold else 0.0)))
+        transferred_xp = float(TECH_LEARN_XP) * fidelity
+        taker.tech_xp[tech] = max(taker.tech_xp.get(tech, 0.0), transferred_xp)
+        return transferred_xp
+
     def _barter_tech(self, a: Colony, b: Colony):
         """T3 barter: a truce is sealed with a gift of knowledge - the tech-
         richer house shares ONE technology the other lacks (a peace dividend)."""
@@ -5209,7 +5246,7 @@ class SandKingsSimulation:
             return
         tech = sorted(share)[0]
         self._grant_tech(taker, tech)
-        taker.tech_xp[tech] = max(taker.tech_xp.get(tech, 0.0), TECH_LEARN_XP)
+        self._cultural_tech_transfer(giver, taker, tech)
         self._log_event(f"House {self._house_name(giver)} shares {tech} with"
                         f" House {self._house_name(taker)} to seal the peace")
 
@@ -7560,6 +7597,18 @@ class SandKingsSimulation:
           self-healed to -1 and treated as free.
         """
         amount = amount * self._license_yield_mult(colony)  # WG5-M1: scale by licensed-in yield multiplier
+        if BRAINS_MAW_ENABLED and getattr(colony, 'maw_desires', None) is not None and amount > 0:
+            _role_map = {
+                'food': 'foraging',
+                'crop': 'farming',
+                'wood': 'woodcutting',
+                'salvage': 'crafting',
+            }
+            _role = 'mining' if str(kind).startswith('ore:') else _role_map.get(kind)
+            if _role is not None:
+                _elapsed = max(1, int(self.step_count) - int(getattr(unit, '_last_delivery_step', 0)))
+                colony.maw_desires.record_realized_delivery(_role, float(amount), _elapsed)
+                unit._last_delivery_step = self.step_count
         ext_id = getattr(unit, 'laboring_for', -1)
         extractor = self._colony_by_id(ext_id) if ext_id >= 0 else None
 
@@ -9149,6 +9198,9 @@ class SandKingsSimulation:
                     self._begin_succession(colony, aspirant)
                     continue    # skip the corpse+respawn cascade; the line fights on
 
+            if MAW_RL_ENABLED and getattr(colony, 'maw_rl', None) is not None:
+                colony.maw_rl.finish_episode(terminal_reward=-1.0)
+
             # SPEC_SCARCITY_WAR SW3: a besieger sacks the fallen maw's larder before it is lost.
             # Gated -> no-op when off (byte-identical). The colony is confirmed dying here.
             if SCARCITY_WAR_ENABLED and colony.maw.food_stored > 0:
@@ -9511,6 +9563,7 @@ class SandKingsSimulation:
 
         index = next(i for i, c in enumerate(self.colonies) if c.colony_id == colony_id)
         colony = Colony(colony_id, pos, genome)
+        colony.maw._id_alloc = self._alloc_unit_id
         colony.maw.food_stored = RESPAWN_FOOD
         # D1: the arrival is the parent lineage's cadet branch - same
         # house, next generation. A fresh genome founds a new house.
@@ -9634,10 +9687,24 @@ class SandKingsSimulation:
             if nets is None:
                 nets = {}
                 self._spawn_subnetworks = nets
+            evo_rng = getattr(self, '_evo_rng', None)
+            if evo_rng is None:
+                evo_rng = np.random.default_rng(17)
+                self._evo_rng = evo_rng
+            inh_frac = float(getattr(colony.genome, 'inheritance_fraction', 0.5))
+            for caste_key in ("copper", "silver", "gold", "manager"):
+                p_net = nets.get((parent.colony_id, caste_key))
+                if p_net is not None:
+                    m_net = nets.get((crossed[1].colony_id, caste_key)) if crossed is not None else None
+                    nets[(colony_id, caste_key)] = ss.SpawnSubnetwork.mutate_from_parents(
+                        p_net, m_net, rng=evo_rng, inheritance_fraction=inh_frac
+                    )
             p_net = nets.get(parent.colony_id)
             if p_net is not None:
                 m_net = nets.get(crossed[1].colony_id) if crossed is not None else None
-                nets[colony_id] = ss.SpawnSubnetwork.mutate_from_parents(p_net, m_net)
+                nets[colony_id] = ss.SpawnSubnetwork.mutate_from_parents(
+                    p_net, m_net, rng=evo_rng, inheritance_fraction=inh_frac
+                )
         self._kin_epoch = getattr(self, '_kin_epoch', 0) + 1  # kin map stale
         if getattr(colony, 'reclaimed', False):
             self._log_event(f"House {self._house_name(colony)} RESTORED — a Spartan heir"
@@ -9683,6 +9750,7 @@ class SandKingsSimulation:
             genome = ColonyGenome()
             genome.loyalty = 0.0                  # placeholder never triggers reclamation
             placeholder = Colony(cid, (0, 0, z0), genome)
+            placeholder.maw._id_alloc = self._alloc_unit_id
             placeholder.maw.alive = False         # not alive -> is_alive() False everywhere
             placeholder.units.clear()
             placeholder.house = ""                # no dynasty until founded
@@ -9810,6 +9878,7 @@ class SandKingsSimulation:
         colony.genome.use_neural = True            # the augmented neural net
         colony.memory_augment = max(getattr(colony, 'memory_augment', 0), 1)
         colony.maw = Maw(colony.colony_id, pos, colony.genome)
+        colony.maw._id_alloc = self._alloc_unit_id
         colony.maw.alive = True
         colony.maw.food_stored = RESPAWN_FOOD
         colony.stage = max(getattr(colony, 'stage', 1), 2)   # a terminal molt
@@ -10007,7 +10076,8 @@ class SandKingsSimulation:
 
         sub_nets = getattr(self, '_spawn_subnetworks', None)
         if isinstance(sub_nets, dict):
-            sub_nets.pop(cid, None)
+            for k in [k for k in list(sub_nets.keys()) if k == cid or (isinstance(k, tuple) and k and k[0] == cid)]:
+                sub_nets.pop(k, None)
         work_p = getattr(self, 'work_pheromones', None)
         if work_p is not None and 0 <= cid < work_p.shape[3]:
             work_p[:, :, :, cid] = 0.0
@@ -10289,18 +10359,44 @@ class SandKingsSimulation:
                     oy = min(gy - 1, max(0, my + (1 if idx == 2 else 0)))
                     ws.place_organ(colony.brood_organs, otype, (ox, oy, mz))
 
+    def _unit_occupancy_index(self) -> Dict[Tuple[int, int, int], List[SandKing]]:
+        """Per-step spatial occupancy index (x, y, z) -> [units] for O(1) local sensing."""
+        cached = getattr(self, '_step_occupancy_cache', None)
+        if cached is not None and cached[0] == self.step_count:
+            return cached[1]
+        occ: Dict[Tuple[int, int, int], List[SandKing]] = {}
+        for col in self.colonies:
+            if not col.is_alive():
+                continue
+            for u in col.units:
+                if getattr(u, 'health', 0) > 0:
+                    occ.setdefault(u.position, []).append(u)
+        self._step_occupancy_cache = (self.step_count, occ)
+        return occ
+
     def _step_spawn_subnetwork(self, unit: SandKing, colony: Colony) -> bool:
         """Fast-tick Spawn sub-network reading pheromones & executing MAW terrain jobs."""
         import spawn_subnetwork as ss
 
+        caste = getattr(unit, 'caste_tier', None)
+        if caste not in ss.CASTE_PARAM_BINS:
+            caste = (
+                'silver' if unit.unit_type == UnitType.SOLDIER
+                else ('gold' if unit.unit_type == UnitType.SCOUT else 'copper')
+            )
         nets = getattr(self, '_spawn_subnetworks', None)
         if nets is None:
             nets = {}
             self._spawn_subnetworks = nets
-        net = nets.get(colony.colony_id)
+        key = (colony.colony_id, caste)
+        net = nets.get(key)
         if net is None:
-            net = ss.SpawnSubnetwork(seed=17 + colony.colony_id)
-            nets[colony.colony_id] = net
+            net = ss.SpawnSubnetwork(
+                seed=17 + colony.colony_id,
+                caste=caste,
+                lora_rank=2 if caste in ('gold', 'manager') else 1,
+            )
+            nets[key] = net
 
         facets = self._ensure_unit_facets(unit)
         st = getattr(unit, '_appendage_state', None)
@@ -10331,17 +10427,23 @@ class SandKingsSimulation:
             unit._last_pos = unit.position
             has_spear = (getattr(unit, 'weapon_expires', 0) > self.step_count) or ('spear' in facets.items.items)
             from politics import hostile as _is_hostile
+            occ = self._unit_occupancy_index()
+            max_r = 2 if (has_spear or 'REACH' in facets.feats) else 1
             enemies_in_reach = []
-            for other in self.colonies:
-                if other.colony_id == colony.colony_id or not other.is_alive():
-                    continue
-                if not _is_hostile(self, colony.colony_id, other.colony_id):
-                    continue
-                for eu in other.units:
-                    if getattr(eu, 'health', 0) > 0 and ts.in_reach(unit.position, eu.position, facets.feats, has_spear):
-                        enemies_in_reach.append(eu)
-            downed_adj = [au for au in colony.units if au is not unit and getattr(au, 'tactical_state', 'READY') == 'DOWNED'
-                          and max(abs(au.position[0] - x), abs(au.position[1] - y)) <= 1 and abs(au.position[2] - z) <= 1]
+            downed_adj = []
+            for dx in range(-max_r, max_r + 1):
+                for dy in range(-max_r, max_r + 1):
+                    for dz in range(-1, 2):
+                        for cand in occ.get((x + dx, y + dy, z + dz), ()):
+                            if cand is unit:
+                                continue
+                            if cand.colony_id == colony.colony_id:
+                                if (abs(dx) <= 1 and abs(dy) <= 1
+                                        and getattr(cand, 'tactical_state', 'READY') == 'DOWNED'):
+                                    downed_adj.append(cand)
+                            elif _is_hostile(self, colony.colony_id, cand.colony_id):
+                                if ts.in_reach(unit.position, cand.position, facets.feats, has_spear):
+                                    enemies_in_reach.append(cand)
             mask = ss.legal_action_mask(
                 is_worker=(unit.unit_type == UnitType.WORKER),
                 has_enemy_in_reach=bool(enemies_in_reach),
@@ -10349,7 +10451,7 @@ class SandKingsSimulation:
                 has_work_adj=has_work_adj,
                 can_charge=(getattr(unit, 'stamina', 0.0) >= 2.0 and moved_recently),
             )
-            _step_vec, verb = ss.select_masked_action(out, mask)
+            step_vec, verb = ss.select_masked_action(out, mask)
             if verb == "AID_SUBDUE" and downed_adj:
                 if ts.aid_downed(random, unit, downed_adj[0], facets.feats):
                     facets.add_thought('WORK_COMPLETED', 0.4, self.step_count)
@@ -10358,6 +10460,19 @@ class SandKingsSimulation:
             if verb == "BRACE":
                 unit.braced = True
                 ts.regen_stamina(unit, 1.5)
+                return True
+            if verb == "STEP" and step_vec != (0, 0, 0):
+                gx, gy, gz = self.world.dimensions
+                nx = max(0, min(gx - 1, x + int(step_vec[0])))
+                ny = max(0, min(gy - 1, y + int(step_vec[1])))
+                nz = max(0, min(gz - 1, z + int(step_vec[2])))
+                if (nx, ny, nz) != unit.position and self.world.get_voxel(nx, ny, nz) in (
+                    VoxelType.AIR, VoxelType.WATER, VoxelType.TILLED, VoxelType.FOOD
+                ):
+                    if enemies_in_reach:
+                        ts.check_parting_strike(random, unit, unit.position, (nx, ny, nz), enemies_in_reach)
+                    unit.move((nx, ny, nz))
+                    return True
             elif verb in ("STRIKE", "CHARGE") and enemies_in_reach:
                 target = enemies_in_reach[0]
                 moved = 2 if (verb == "CHARGE" and moved_recently and ts.spend_stamina(unit, 2.0)) else 0
@@ -10379,16 +10494,30 @@ class SandKingsSimulation:
             kind, (tx, ty, tz) = jobs[0]
             dist = abs(tx - x) + abs(ty - y) + abs(tz - z)
             if dist <= 1:
-                if kind == 'dig' and self.world.get_voxel(tx, ty, tz) in (VoxelType.SAND, VoxelType.STONE):
-                    self.world.set_voxel(tx, ty, tz, VoxelType.AIR)
-                    facets.practice('mining', 0.02)
-                elif kind == 'dike' and self.world.get_voxel(tx, ty, tz) == VoxelType.AIR:
-                    self.world.set_voxel(tx, ty, tz, VoxelType.TUNNEL_WALL)
-                    facets.practice('masonry', 0.02)
-                facets.add_thought('WORK_COMPLETED', 0.3, self.step_count)
-                jobs.pop(0)
-                net.update_local(st, reward=0.5)
-                return True
+                cur_vox = self.world.get_voxel(tx, ty, tz)
+                changed = False
+                obsolete = False
+                if kind == 'dig':
+                    if cur_vox in (VoxelType.SAND, VoxelType.STONE):
+                        self.world.set_voxel(tx, ty, tz, VoxelType.AIR)
+                        facets.practice('mining', 0.02)
+                        changed = True
+                    elif cur_vox == VoxelType.AIR:
+                        obsolete = True
+                elif kind == 'dike':
+                    if cur_vox == VoxelType.AIR:
+                        self.world.set_voxel(tx, ty, tz, VoxelType.TUNNEL_WALL)
+                        facets.practice('masonry', 0.02)
+                        changed = True
+                    elif cur_vox == VoxelType.TUNNEL_WALL:
+                        obsolete = True
+                if changed:
+                    facets.add_thought('WORK_COMPLETED', 0.3, self.step_count)
+                    jobs.pop(0)
+                    net.update_local(st, reward=0.5)
+                    return True
+                if obsolete:
+                    jobs.pop(0)
 
         if BRAINS_WORKSHOPS_ENABLED and unit.unit_type == UnitType.WORKER:
             # Brush-clearing (woodcutting) on adjacent SHRUB / WOOD voxels
@@ -10465,7 +10594,7 @@ class SandKingsSimulation:
         if not neural_soldier and (self.step_count + getattr(unit, 'unit_id', 0)) % 3 == 0:
             self._monitor(colony.colony_id).observe_instincts(unit, colony, self)
 
-        if BRAINS_MAW_ENABLED and self._step_spawn_subnetwork(unit, colony):
+        if (BRAINS_MAW_ENABLED or SKIRMISH_TACTICS_ENABLED) and self._step_spawn_subnetwork(unit, colony):
             return
         
         # Workers: worker AI v2 (SPEC T18) - grab > haul > mine-continue >
@@ -10785,7 +10914,7 @@ class SandKingsSimulation:
                         srl = ColonySpawnRL(enc_dim=int(encoding.reshape(-1).shape[0]))
                         colony.spawn_rl = srl
                     residual = srl.act(unit, encoding,
-                                       unit.brain_layer.get_performance_score())
+                                       unit.brain_layer.get_rl_signal())
                     action_probs = apply_residual(action_probs, residual)
 
                 # HIVE MONITOR: decode this soldier's mind (SPEC_HIVE_MONITOR M2/M3)
@@ -11253,9 +11382,9 @@ def save_checkpoint(sim: 'SandKingsSimulation', path: str) -> int:
         # run reached ~3.9 GB), eventually filling the volume and failing the
         # very write meant to preserve state. Keep the last few for rollback.
         conn.execute(
-            "DELETE FROM checkpoints WHERE id NOT IN "
-            "(SELECT id FROM checkpoints ORDER BY id DESC LIMIT ?)",
-            (CHECKPOINT_KEEP,))
+            "DELETE FROM checkpoints WHERE version = ? AND id NOT IN "
+            "(SELECT id FROM checkpoints WHERE version = ? ORDER BY id DESC LIMIT ?)",
+            (CHECKPOINT_VERSION, CHECKPOINT_VERSION, CHECKPOINT_KEEP))
         conn.commit()
         return cursor.lastrowid
     finally:
@@ -11278,13 +11407,45 @@ class _CheckpointUnpickler(pickle.Unpickler):
             return super().find_class(alt, name)
 
 
+def _finalize_loaded_sim(sim: 'SandKingsSimulation') -> 'SandKingsSimulation':
+    """Restore per-sim id allocator, validate unit_id uniqueness, and restore NEAT registry."""
+    seen_ids = set()
+    max_uid = 0
+    for c in getattr(sim, 'colonies', []):
+        for u in getattr(c, 'units', []):
+            uid = int(getattr(u, 'unit_id', 0))
+            if uid > max_uid:
+                max_uid = uid
+    sim.next_unit_id = max(int(getattr(sim, 'next_unit_id', 1)), max_uid + 1)
+    for c in getattr(sim, 'colonies', []):
+        if getattr(c, 'maw', None) is not None:
+            c.maw._id_alloc = sim._alloc_unit_id
+        for u in getattr(c, 'units', []):
+            uid = int(getattr(u, 'unit_id', 0))
+            if uid <= 0 or uid in seen_ids:
+                uid = sim._alloc_unit_id()
+                u.unit_id = uid
+            seen_ids.add(uid)
+    try:
+        import neat
+        genomes = [
+            getattr(getattr(c, 'genome', None), 'neat_genome', None)
+            for c in getattr(sim, 'colonies', [])
+        ]
+        neat.restore_registry(getattr(sim, 'neat_registry_state', None), genomes=genomes)
+    except Exception:
+        pass
+    return sim
+
+
 def load_checkpoint(path: str) -> Optional['SandKingsSimulation']:
     """Latest checkpointed simulation, or None if absent OR incompatible.
 
     "Incompatible" - a version mismatch or ANY unpickling failure (a
     renamed/removed class from an older build) - returns None so the
     caller starts fresh instead of crashing (T13; the resume-by-default
-    contract). The db is left intact for inspection.
+    contract). The db is left intact for inspection; if the newest row
+    of the current version is corrupt, older compatible rows are tried.
     """
     if not os.path.exists(path):
         return None
@@ -11294,31 +11455,57 @@ def load_checkpoint(path: str) -> Optional['SandKingsSimulation']:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(checkpoints)")}
             select = ("SELECT state, version FROM checkpoints" if "version" in cols
                       else "SELECT state, '' FROM checkpoints")
-            row = conn.execute(
-                select + " ORDER BY id DESC LIMIT 1").fetchone()
+            rows = conn.execute(select + " ORDER BY id DESC").fetchall()
         except sqlite3.OperationalError:  # no table: not a terrarium db yet
             return None
     finally:
         conn.close()
-    if row is None:
+    if not rows:
         return None
-    blob, version = row
-    if version and version != CHECKPOINT_VERSION:
-        print(f"[!] Checkpoint is v{version}, this build is "
+    newest_blob, newest_version = rows[0]
+    if newest_version and newest_version != CHECKPOINT_VERSION:
+        print(f"[!] Checkpoint is v{newest_version}, this build is "
               f"v{CHECKPOINT_VERSION} - starting fresh (old state kept).")
         return None
     import io
-    try:
-        return _CheckpointUnpickler(io.BytesIO(blob)).load()
-    except Exception as exc:  # a genuinely incompatible pickle
-        print(f"[!] Checkpoint incompatible ({type(exc).__name__}) - "
+    last_exc = None
+    for blob, version in rows:
+        if version and version != CHECKPOINT_VERSION:
+            continue
+        try:
+            sim = _CheckpointUnpickler(io.BytesIO(blob)).load()
+            return _finalize_loaded_sim(sim)
+        except Exception as exc:
+            last_exc = exc
+    if last_exc is not None:
+        print(f"[!] Checkpoint incompatible ({type(last_exc).__name__}) - "
               "starting fresh (old state kept).")
-        return None
+    return None
 
 
 # ============================================================================
 # MAIN ENTRY POINT
 # ============================================================================
+
+def format_capability_report(args, sim) -> str:
+    """Render a compact startup capability summary (requested, initialized, active)."""
+    seed_lbl = str(getattr(args, 'seed', None)) if getattr(args, 'seed', None) is not None else "unseeded"
+    neural_on = (not getattr(args, 'no_neural', False)) and NEURAL_AVAILABLE
+    return "\n".join([
+        "WORLD",
+        f"  Profile              {getattr(args, 'profile', None) or 'custom'}",
+        f"  Seed                 {seed_lbl}",
+        f"  Checkpoint           {getattr(args, 'persist', None) or 'none'}",
+        f"  Population           {'dynamic' if getattr(sim, 'dynamic_population', False) else 'fixed'}",
+        "COGNITION",
+        f"  Neural hive          {'active' if neural_on else 'inactive'}",
+        f"  MAW brains           {'active' if BRAINS_MAW_ENABLED else 'inactive'}",
+        f"  LLM adapter          {'active' if BRAINS_LLM_ENABLED else 'inactive'}",
+        "SIMULATION",
+        f"  Tactical actions     {'active' if SKIRMISH_TACTICS_ENABLED else 'inactive'}",
+        f"  Workshop economy     {'active' if BRAINS_WORKSHOPS_ENABLED else 'inactive'}",
+    ])
+
 
 def main():
     """Run Sand Kings simulation"""
@@ -11405,10 +11592,35 @@ def main():
     parser.add_argument('--skirmish-tactics', action='store_true',
                         help='Enable minimal Conway/StarCraft RPG voxel-physics tactical substrate')
     parser.add_argument('--brains-llm', action='store_true',
-                        help='Enable optional local Ollama adapter inside cognitive_ml')
+                        help='Enable optional local Ollama adapter inside cognitive_ml (implies --brains)')
+    parser.add_argument('--seed', type=int, default=None,
+                        help='Deterministic RNG seed for Python, NumPy, and Torch')
+    parser.add_argument('--no-render', action='store_true',
+                        help='Headless mode: skip per-step frame rendering and GIF encoding')
+    parser.add_argument('--profile', choices=['classic', 'cognitive', 'experiment'], default=None,
+                        help='Preset runtime profile (classic | cognitive | experiment)')
     args = parser.parse_args()
 
-    if getattr(args, 'brains', False) or getattr(args, 'workshops', False):
+    prof = getattr(args, 'profile', None)
+    if prof == 'cognitive':
+        args.brains = True
+        args.workshops = True
+        args.skirmish_tactics = True
+    elif prof == 'experiment':
+        args.brains = True
+        args.workshops = True
+        args.skirmish_tactics = True
+        args.no_render = True
+        if getattr(args, 'seed', None) is None:
+            args.seed = 42
+
+    if getattr(args, 'seed', None) is not None:
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        if NEURAL_AVAILABLE:
+            torch.manual_seed(args.seed)
+
+    if getattr(args, 'brains', False) or getattr(args, 'workshops', False) or getattr(args, 'brains_llm', False):
         globals()['BRAINS_MAW_ENABLED'] = True
     if getattr(args, 'workshops', False):
         globals()['BRAINS_WORKSHOPS_ENABLED'] = True
@@ -11539,6 +11751,8 @@ def main():
         print(f"[NEURAL] hive minds active ({seeded} fresh brains seeded; "
               "resumed brains kept)")
     elif getattr(args, 'no_neural', False):
+        for colony in sim.colonies:
+            colony.genome.use_neural = False
         print("[RULE-BASED] minds (--no-neural): instincts, no learned concepts")
 
     # The 85:15 real-RL brain is BASELINE — non-optional, but only with neural on (it needs the frozen
@@ -11748,6 +11962,7 @@ def main():
     globals()['BREATH_ENABLED'] = True
     print("[MIND] the net breathes — neural capacity floats within a shared, log-scaled compute budget; a house "
           "grows its brain only as rivals shrink or die")
+    print(format_capability_report(args, sim))
 
     if args.live:
         # When run as a script this module is '__main__'; alias it so
@@ -11769,38 +11984,40 @@ def main():
         print("\n" + sim.get_status())
         return
 
-    viz = Visualizer()
-
-    # Run simulation and capture frames (SPEC_GRAPHICS Phase H: four FIXED views per step —
-    # top-down surface + shallow/mid/deep slices — tiled into one comparable frame; no 3D render)
     num_steps = args.steps if args.steps is not None else 20
-    d = sim.world.depth
-    z_views = (max(1, int(d * 0.6)), max(1, int(d * 0.4)), d // 5 + 1)  # shallow, mid, deep (above bedrock)
+    no_render = getattr(args, 'no_render', False)
     frames_2d = []
+    if not no_render:
+        viz = Visualizer()
+        d = sim.world.depth
+        z_views = (max(1, int(d * 0.6)), max(1, int(d * 0.4)), d // 5 + 1)  # shallow, mid, deep (above bedrock)
 
     print(f"\nRunning {num_steps} steps...")
 
     for step in tqdm(range(num_steps)):
         sim.step()
-        views = [viz.render_topdown(sim.world, sim.colonies)]
-        views += [viz.render_z_slice(sim.world, sim.colonies, z) for z in z_views]
-        # quantize to palette per frame: bounds RAM on long runs, and GIF is palettized anyway
-        frames_2d.append(viz.tile(views).quantize(colors=128))
-
-    # Save GIF
-    print("\nSaving animation...")
-    frames_2d[0].save('sandkings_2d.gif', save_all=True, append_images=frames_2d[1:],
-                     duration=200, loop=0)
-    
-    # Final status
-    if sim.story_log is not None:
-        sim.story_log.close()
-    print("\n" + sim.get_status())
-    print("\n[S] Saved sandkings_2d.gif (top-down + shallow/mid/deep slices, tiled)")
+        if args.persist and getattr(args, 'save_every', 0) > 0 and (step + 1) % args.save_every == 0:
+            save_checkpoint(sim, args.persist)
+        if not no_render:
+            views = [viz.render_topdown(sim.world, sim.colonies)]
+            views += [viz.render_z_slice(sim.world, sim.colonies, z) for z in z_views]
+            # quantize to palette per frame: bounds RAM on long runs, and GIF is palettized anyway
+            frames_2d.append(viz.tile(views).quantize(colors=128))
 
     if args.persist:
         save_checkpoint(sim, args.persist)
         print(f"[S] Terrarium saved to {args.persist}")
+
+    if not no_render and frames_2d:
+        print("\nSaving animation...")
+        frames_2d[0].save('sandkings_2d.gif', save_all=True, append_images=frames_2d[1:],
+                         duration=200, loop=0)
+        print("\n[S] Saved sandkings_2d.gif (top-down + shallow/mid/deep slices, tiled)")
+
+    # Final status
+    if sim.story_log is not None:
+        sim.story_log.close()
+    print("\n" + sim.get_status())
 
     print("\nSimulation complete!")
 

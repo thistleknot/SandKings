@@ -18,6 +18,7 @@ import tactical_substrate as ts
 class TestSkirmishTactics(unittest.TestCase):
     def tearDown(self):
         sk.SKIRMISH_TACTICS_ENABLED = False
+        sk.BRAINS_MAW_ENABLED = False
 
     def test_gate_off_byte_identical(self):
         sk.SKIRMISH_TACTICS_ENABLED = False

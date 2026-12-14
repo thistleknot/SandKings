@@ -413,6 +413,16 @@ class SoldierLayer(nn.Module):
         gather_score = (self.food_gathered / 10.0) * 0.1
         
         return np.clip(kill_score + survival_score + efficiency_score + gather_score, 0.0, 1.0)
+
+    def get_rl_signal(self) -> float:
+        """Unclipped cumulative soldier performance for interval-delta RL rewards (never saturates)."""
+        return (
+            float(self.kills) * 0.4
+            + float(self.food_gathered) * 0.01
+            + float(self.damage_dealt) * 0.05
+            - float(self.damage_taken) * 0.05
+            + float(self.steps_alive) * 0.002
+        )
     
     def mate(self, other: 'SoldierLayer', mutation_rate: float = 0.15) -> 'SoldierLayer':
         """

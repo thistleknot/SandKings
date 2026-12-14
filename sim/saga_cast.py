@@ -151,6 +151,7 @@ class CasterThread(threading.Thread):
         self.lock = lock                      #   contention, so the sim never stutters unless you're watching)
         self._prev = None
         self._stop = False
+        self._stop_event = threading.Event()
         self._last_saga = ""                  # SPEC_SAGA_HARNESS: previous age's chronicle -> continuity
         self._last_digest_bits = {}           # previous age's per-house digest bits -> fact-level diff continuity
         from standings import Standings        # SL5: quantitative rank + momentum for the live prompt
@@ -158,6 +159,7 @@ class CasterThread(threading.Thread):
 
     def stop(self):
         self._stop = True
+        self._stop_event.set()
 
     def _capture(self):
         """Snapshot the sim UNDER the stepper's lock (so it never races/steals GIL time mid-mutation — the cause of
@@ -200,7 +202,10 @@ class CasterThread(threading.Thread):
         except Exception:
             return
         while not self._stop:
-            time.sleep(self.interval)
+            if self._stop_event.wait(self.interval):
+                break
+            if self._stop:
+                break
             try:
                 cur, thoughts = self._capture()
             except Exception:

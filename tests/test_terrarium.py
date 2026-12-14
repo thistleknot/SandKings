@@ -604,6 +604,99 @@ def test_territory_spread_matches_reference():
         "vectorized CA diverges from the reference rules"
 
 
+def test_checkpoint_with_active_story_log():
+    import tempfile
+    from sandkings import save_checkpoint, load_checkpoint
+    from story_log import StoryLog
+    sim = SandKingsSimulation(width=40, height=28, depth=12, num_colonies=2)
+    with tempfile.TemporaryDirectory() as tmp:
+        log_path = os.path.join(tmp, "story.jsonl")
+        db = os.path.join(tmp, "terrarium.db")
+        sim.story_log = StoryLog(log_path, every=1)
+        try:
+            sim.step()
+            save_checkpoint(sim, db)
+            loaded = load_checkpoint(db)
+            assert loaded is not None and loaded.step_count == sim.step_count
+            assert loaded.story_log is None
+            sim.step()
+        finally:
+            sim.story_log.close()
+        with open(log_path, encoding="utf-8") as fh:
+            lines = [l for l in fh if l.strip()]
+        assert len(lines) == 2
+
+
+def test_unit_identity_after_resume():
+    import tempfile
+    from sandkings import save_checkpoint, load_checkpoint
+    sim_a = SandKingsSimulation(width=40, height=28, depth=12, num_colonies=2)
+    sim_b = SandKingsSimulation(width=40, height=28, depth=12, num_colonies=2)
+    sim_a.colonies[0].maw.food_stored = 500
+    n_before_a = len(sim_a.colonies[0].units)
+    sim_a.colonies[0].spawn_unit(UnitType.WORKER, sim_a.step_count)
+    sim_b.colonies[0].maw.food_stored = 500
+    sim_b.colonies[0].spawn_unit(UnitType.WORKER, sim_b.step_count)
+    assert len(sim_a.colonies[0].units) == n_before_a + 1
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "terrarium.db")
+        save_checkpoint(sim_a, db)
+        loaded = load_checkpoint(db)
+        loaded.colonies[0].maw.food_stored = 500
+        n_before_l = len(loaded.colonies[0].units)
+        loaded.colonies[0].spawn_unit(UnitType.WORKER, loaded.step_count)
+        all_ids = [u.unit_id for c in loaded.colonies for u in c.units]
+        assert len(loaded.colonies[0].units) == n_before_l + 1
+        assert len(all_ids) == len(set(all_ids)), f"duplicate unit_ids: {all_ids}"
+
+
+def test_neat_registry_continuity():
+    import tempfile
+    import neat
+    from sandkings import save_checkpoint, load_checkpoint
+    neat.reset_registry()
+    reg = neat.registry()
+    i0 = reg.innovation(0, 10)
+    sim = SandKingsSimulation(width=40, height=28, depth=12, num_colonies=2)
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "terrarium.db")
+        save_checkpoint(sim, db)
+        neat.reset_registry()
+        loaded = load_checkpoint(db)
+        assert loaded is not None
+        i_same = neat.registry().innovation(0, 10)
+        i_next = neat.registry().innovation(1, 10)
+        assert i_same == i0
+        assert i_next != i0
+
+
+def test_incompatible_checkpoint_preserved():
+    import sqlite3
+    import tempfile
+    from sandkings import save_checkpoint, CHECKPOINT_KEEP
+    sim = SandKingsSimulation(width=40, height=28, depth=12, num_colonies=2)
+    with tempfile.TemporaryDirectory() as tmp:
+        db = os.path.join(tmp, "terrarium.db")
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE checkpoints (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "step INTEGER NOT NULL, saved_at TEXT NOT NULL, version TEXT NOT NULL, state BLOB NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO checkpoints (step, saved_at, version, state) VALUES (1, '2026-01-01', '0.0-ancient', ?)",
+            (sqlite3.Binary(b"legacy"),),
+        )
+        conn.commit()
+        conn.close()
+        for _ in range(CHECKPOINT_KEEP + 2):
+            sim.step()
+            save_checkpoint(sim, db)
+        conn = sqlite3.connect(db)
+        versions = [r[0] for r in conn.execute("SELECT version FROM checkpoints ORDER BY id ASC").fetchall()]
+        conn.close()
+        assert "0.0-ancient" in versions, "incompatible checkpoint row was pruned"
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

@@ -96,7 +96,7 @@ def _gaussian_entropy(log_std: torch.Tensor) -> torch.Tensor:
 
 
 def _reinforce_update(log_probs, rewards, optimizer, entropy=None,
-                      clip=None, sign=None, rloo=None) -> float:
+                      clip=None, sign=None, rloo=None, baseline=None) -> float:
     """Batch-REINFORCE with a variance-reducing baseline. Shared by the maw policy (85%) and the
     spawn residual policy (15%). Returns the loss value.
 
@@ -118,7 +118,10 @@ def _reinforce_update(log_probs, rewards, optimizer, entropy=None,
     lp = torch.stack(list(log_probs))
     r = torch.tensor([float(x) for x in rewards], dtype=lp.dtype, device=lp.device)
     k = r.numel()
-    if rloo and k > 1:
+    if baseline is not None:
+        base_t = torch.as_tensor(baseline, dtype=lp.dtype, device=lp.device).detach()
+        adv = r - base_t
+    elif rloo and k > 1:
         baseline = (r.sum() - r) / (k - 1)        # leave-one-out mean (independent of sample i)
         adv = r - baseline
     else:                                          # fallback: mean baseline + std whitening
@@ -228,9 +231,9 @@ class MawPolicy(nn.Module):
         directive = torch.sigmoid(raw)
         return directive, log_prob
 
-    def update(self, log_probs, rewards, optimizer: torch.optim.Optimizer) -> float:
+    def update(self, log_probs, rewards, optimizer: torch.optim.Optimizer, baseline=None) -> float:
         """One batch-REINFORCE step over a batch of episodes (each = one maw directive and its
-        reward), with the RLOO leave-one-out baseline (S&B §13.4) and the entropy bonus.
+        reward), with RLOO or detached value baseline (S&B §13.4) and the entropy bonus.
 
         The leave-one-out baseline gives every episode an unbiased relative signal, so learning
         does not freeze the way a single-sample EMA baseline does once reward stabilizes; the
@@ -241,7 +244,7 @@ class MawPolicy(nn.Module):
         rewards:   iterable of per-episode scalar rewards.
         Returns the loss value.
         """
-        return _reinforce_update(log_probs, rewards, optimizer, entropy=self.entropy())
+        return _reinforce_update(log_probs, rewards, optimizer, entropy=self.entropy(), baseline=baseline)
 
     def make_optimizer(self, lr: float = MAW_LR) -> torch.optim.Optimizer:
         return torch.optim.Adam(self.parameters(), lr=lr)
@@ -269,7 +272,12 @@ class ColonyMawRL:
         self.gamma = float(gamma) if gamma is not None else patience_to_gamma(0.5)
         self._log_probs = []          # per-episode log_prob tensors (grad) — transient
         self._rewards = []            # per-episode scalar rewards
+        self._obs_buf = []            # per-episode detached obs for state-value critic
         self._pending_lp = None       # log_prob of the action awaiting its reward
+        self.value_head = nn.Linear(obs_dim, 1)
+        nn.init.zeros_(self.value_head.weight)
+        nn.init.zeros_(self.value_head.bias)
+        self.value_opt = torch.optim.Adam(self.value_head.parameters(), lr=max(float(lr) * 5.0, 0.02))
         self.last_directive = None    # detached directive tensor (spawn read this)
         self.last_loss = None
         self.updates = 0
@@ -287,6 +295,27 @@ class ColonyMawRL:
         self._pending_mem = (obs.detach().clone(), self.last_directive.clone())
         return self.last_directive
 
+    def _flush_batch(self) -> None:
+        returns = _discounted_returns(self._rewards, self.gamma)
+        obs_buf = getattr(self, "_obs_buf", [])
+        if obs_buf and len(obs_buf) == len(returns) and hasattr(self, "value_head"):
+            obs_t = torch.stack(obs_buf)
+            ret_t = torch.tensor(returns, dtype=obs_t.dtype, device=obs_t.device)
+            if self.updates == 0:
+                with torch.no_grad():
+                    self.value_head.bias.fill_(float(ret_t.mean()))
+            v_pred = self.value_head(obs_t).squeeze(-1)
+            self.last_loss = self.policy.update(self._log_probs, returns, self.opt, baseline=v_pred.detach())
+            v_loss = torch.mean((v_pred - ret_t) ** 2)
+            self.value_opt.zero_grad()
+            v_loss.backward()
+            self.value_opt.step()
+        else:
+            self.last_loss = self.policy.update(self._log_probs, returns, self.opt)
+        self._log_probs, self._rewards = [], []
+        self._obs_buf = []
+        self.updates += 1
+
     def observe_reward(self, reward: float) -> None:
         """Book the reward for the previous directive; bank the memory; flush an update every K cycles."""
         if self._pending_lp is None:
@@ -296,17 +325,25 @@ class ColonyMawRL:
         self._pending_lp = None
         if self._pending_mem is not None:                 # bank the memory for dreaming
             o, d = self._pending_mem
+            self._obs_buf.append(o)
             self._mem.append((o, d, float(reward)))
             if len(self._mem) > MAW_DREAM_BUFFER:
                 self._mem.pop(0)
             self._pending_mem = None
         if len(self._rewards) >= self.update_every:
-            # credit each directive by its γ-discounted downstream return (patience temperament),
-            # then RLOO-baseline the returns in policy.update.
-            returns = _discounted_returns(self._rewards, self.gamma)
-            self.last_loss = self.policy.update(self._log_probs, returns, self.opt)
-            self._log_probs, self._rewards = [], []
-            self.updates += 1
+            self._flush_batch()
+
+    def finish_episode(self, terminal_reward: float = -1.0) -> None:
+        """Settle the pending transition and flush partial trajectory on MAW death."""
+        if self._pending_lp is not None:
+            self._log_probs.append(self._pending_lp)
+            self._rewards.append(float(terminal_reward))
+            if self._pending_mem is not None:
+                self._obs_buf.append(self._pending_mem[0])
+            self._pending_lp = None
+            self._pending_mem = None
+        if self._rewards:
+            self._flush_batch()
 
     def dream(self) -> float:
         """Chill-season offline consolidation (Lin 1992 / INSPIRATIONS S4). ELITE SELF-DISTILLATION:
@@ -342,6 +379,7 @@ class ColonyMawRL:
         s = self.__dict__.copy()
         s["_log_probs"] = []
         s["_rewards"] = []
+        s["_obs_buf"] = []
         s["_pending_lp"] = None
         s["_pending_mem"] = None
         return s

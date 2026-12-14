@@ -35,7 +35,7 @@ class Terrarium:
         self.sim = SandKingsSimulation(width=width, height=height, depth=depth,
                                        num_colonies=colonies, canon=canon)
         self._runner = TerrariumRunner(self.sim, sps=6.0)  # NOT started
-        self._client = TestClient(create_app(self._runner))
+        self._client = TestClient(create_app(self._runner, start_caster=False))
         self._remote = None
 
     @classmethod

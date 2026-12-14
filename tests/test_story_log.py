@@ -82,7 +82,7 @@ def test_logging_is_pure_no_step_perturbation():
     with tempfile.TemporaryDirectory() as d:
         logged = _run(os.path.join(d, "a.jsonl"))
     plain = _run(None)
-    assert logged == plain, "logging must not perturb the sim (same step + colony food)"
+    assert logged == plain, f"logging must not perturb the sim (same step + colony food): {logged} != {plain}"
 
 
 def test_summary_is_fail_soft_when_ollama_absent():

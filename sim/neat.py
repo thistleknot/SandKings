@@ -73,6 +73,55 @@ class NeatInnovationRegistry:
             self._node_counter += 1
         return got
 
+    def to_dict(self) -> Dict[str, object]:
+        """Serialize all registry tables and counters for checkpoint persistence."""
+        return {
+            "table": dict(self._table),
+            "counter": int(self._counter),
+            "node_table": dict(self._node_table),
+            "node_counter": int(self._node_counter),
+        }
+
+    def restore_dict(self, data: Dict[str, object]) -> None:
+        """Restore all registry tables and counters from a serialized checkpoint dict."""
+        self._table = {tuple(k): int(v) for k, v in dict(data.get("table", {})).items()}
+        self._counter = int(data.get("counter", 0))
+        self._node_table = {int(k): int(v) for k, v in dict(data.get("node_table", {})).items()}
+        self._node_counter = int(data.get("node_counter", 0))
+
+    @classmethod
+    def from_genomes(cls, genomes: List['NeatGenome']) -> 'NeatInnovationRegistry':
+        """Reconstruct a registry from surviving genomes (legacy save fallback); rejects conflicts."""
+        reg = cls()
+        by_innov: Dict[int, Tuple[int, int]] = {}
+        max_innov = -1
+        max_hid_offset = -1
+        for g in genomes:
+            if g is None:
+                continue
+            for c in g.conns:
+                pair = (c.src, c.dst)
+                prev_pair = by_innov.get(c.innov)
+                if prev_pair is not None and prev_pair != pair:
+                    raise ValueError(
+                        f"conflicting NEAT innovation {c.innov}: {prev_pair} vs {pair}"
+                    )
+                prev_innov = reg._table.get(pair)
+                if prev_innov is not None and prev_innov != c.innov:
+                    raise ValueError(
+                        f"conflicting NEAT pair {pair}: {prev_innov} vs {c.innov}"
+                    )
+                by_innov[c.innov] = pair
+                reg._table[pair] = c.innov
+                if c.innov > max_innov:
+                    max_innov = c.innov
+            for nid in g.hidden_nodes():
+                if nid >= cls.HIDDEN_BASE:
+                    max_hid_offset = max(max_hid_offset, nid - cls.HIDDEN_BASE)
+        reg._counter = max_innov + 1
+        reg._node_counter = max_hid_offset + 1
+        return reg
+
 
 class NeatGenome:
     """SPEC_NEAT Structural [entity]: one colony's adapter topology, mutated across reseeds. Input nodes are the M
@@ -178,6 +227,22 @@ def reset_registry() -> None:
     """Clear the shared registry (test isolation only)."""
     global _REGISTRY
     _REGISTRY = NeatInnovationRegistry()
+
+
+def snapshot_registry() -> Dict[str, object]:
+    """Return a serializable snapshot of the shared NEAT innovation registry."""
+    return _REGISTRY.to_dict()
+
+
+def restore_registry(data: Optional[Dict[str, object]], genomes: Optional[List[NeatGenome]] = None) -> None:
+    """Restore the shared NEAT innovation registry from checkpoint data or surviving genomes."""
+    global _REGISTRY
+    if data is not None:
+        reg = NeatInnovationRegistry()
+        reg.restore_dict(data)
+        _REGISTRY = reg
+    elif genomes:
+        _REGISTRY = NeatInnovationRegistry.from_genomes(genomes)
 
 
 def sparse_init(n_in: int, n_out: int, registry: NeatInnovationRegistry,

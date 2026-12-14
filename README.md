@@ -154,6 +154,9 @@ python sim/sandkings.py --live --fresh
 #  --skirmish-tactics           opt into minimal RPG voxel-physics (stamina, 3D cover/elevation,
 #                              wounded/downed/aid, parting strikes, max-2 composable feats)
 #  --brains-llm                enable optional local Ollama adapter inside cognitive_ml.py
+#  --profile NAME              preset runtime profile (classic | cognitive | experiment)
+#  --seed N                    pin Python/NumPy/PyTorch RNG seeds
+#  --no-render                 headless mode: skip per-step frame rendering and GIF encoding
 #  --log [FILE]           write a per-turn JSONL chronicle (state + drama, every turn)
 #  --log-every N          log every N steps (default 1)
 #  --summarize-every M    every M lines, a local Ollama model writes a saga to <log>.story.md
@@ -197,10 +200,9 @@ RL learns within a lifetime — the two-timescale split honours DRQ's "value lea
   its learning-rate set by the evolved `plasticity` gene and its discount by the `patience` gene, and
   it **dreams** through the Chill (elite self-distillation replay).
 - **15 % spawn tier** — a shared, bounded per-soldier residual ("play").
-- **NEAT-evolved topology** — the readout adapter's *connectivity* isn't fixed: a **NEAT** genome evolves
-  the adapter's connection mask (which links exist) across generations while the RL learns the surviving
-  weights within a life — evolved structure, learned weights, on the frozen Kanerva substrate. (Increment 1
-  shipped, baseline-on; `sim/neat.py`, `SPEC_NEAT`.)
+- **NEAT-evolved topology** — the readout adapter's *connectivity* and hidden-node gains aren't fixed: a **NEAT** genome evolves
+  the adapter's connection mask across generations while soldier folding and `MawPolicy` RL learn within a life —
+  evolved readout structure, learned policy weights, on the frozen Kanerva substrate. (`sim/neat.py`, `SPEC_NEAT`.)
 - **The breathing net** — capacity isn't a hard clamp: the per-layer neuron count and `read_reach` are
   **floating, semi-permeable, log-scaled, annealed** quantities that *breathe* — the net extends as it learns,
   reshaping only how the evolvable genes mutate (never the frozen substrate). (`SPEC_BREATH`.)
@@ -404,7 +406,7 @@ mutates/mates/grafts these across generations; the RL warm-starts from and is tu
 - `sim/neural_hive.py` — the frozen encoder (ZCA + Kanerva codebook) + evolvable readout + soldier layers.
 - `sim/neuroevolution.py` — the GA (mutate/crossover/graft). `sim/neat.py` — NEAT topology evolution of the readout adapter.
 - `sim/live_view.py` — the pygame viewer + HUD.
-- `tools/` — `fit_learned_basis.py` (fits `learned_basis.npz`), `measure_objective.py` (RL metrics).
+- `tools/` — `fit_learned_basis.py` (fits `learned_basis.npz`), `measure_objective.py` (RL metrics), `experiment_procedure.py` (seeded experiment runner & capability reports).
 - `run_tests.py` — the single-process regression battery (`tests/test_*.py`).
 - **Design docs** — `docs/specs/SPEC_*.md` (per-subsystem specs, indexed in [SPEC_INDEX.md](docs/specs/SPEC_INDEX.md)),
   `docs/decisions/` (accepted designs), [INSPIRATIONS.md](INSPIRATIONS.md).

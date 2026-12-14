@@ -657,7 +657,7 @@ class TerrariumRunner:
         return n
 
 
-def create_app(runner: TerrariumRunner):
+def create_app(runner: TerrariumRunner, start_caster: bool = True):
     """Build the FastAPI app around a runner. Import-safe (no server)."""
     from fastapi import FastAPI
     from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -671,7 +671,7 @@ def create_app(runner: TerrariumRunner):
     # entrypoint most players actually use, which reaches create_app() via live_view.run_live() — gets a
     # live saga too. Gated on sim._llm_saga being absent so a second create_app() call (dashboard.py run
     # standalone) never starts a duplicate thread.
-    if getattr(runner.sim, '_llm_saga', None) is None:
+    if start_caster and getattr(runner.sim, '_llm_saga', None) is None:
         try:
             from collections import deque as _deque
             from saga_cast import CasterThread, DEFAULT_MODEL as _CASTER_MODEL
@@ -2066,7 +2066,7 @@ def main():
         sim = SandKingsSimulation(width=args.width, height=args.height,
                                   depth=args.depth, num_colonies=args.colonies,
                                   canon=args.canon,
-                                  dynamic_population=True)
+                                  dynamic_population=not getattr(args, 'no_dynamic', False))
         # --fresh: stamp the new world as the newest checkpoint NOW so it supersedes the
         # stale terrarium even before the first autosave (load reads the newest row).
         if args.fresh and args.persist:
@@ -2076,7 +2076,10 @@ def main():
     # Neural hive minds are baseline (on unless --no-neural). Seed brains for fresh
     # + resumed-without-brains colonies so the hive thinks and concept probes learn.
     import sandkings as _sk
-    if not getattr(args, 'no_neural', False) and _sk.NEURAL_AVAILABLE:
+    if getattr(args, 'no_neural', False):
+        for colony in sim.colonies:
+            colony.genome.use_neural = False
+    elif _sk.NEURAL_AVAILABLE:
         from neural_hive import HiveMindBrain, SoldierLayer
         from sandkings import UnitType
         for colony in sim.colonies:

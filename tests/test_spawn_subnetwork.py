@@ -121,6 +121,46 @@ class TestSpawnSubnetwork(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(yb)))
         self.assertAlmostEqual(ss.trivium_target(1.0, 0.5, 0.0, (0.34, 0.33, 0.33)), 0.505, places=5)
 
+    def test_polars_mmap_bottom_up_caste_batch(self):
+        import tempfile
+        import mmap_bridge as mb
+
+        rows = [
+            {"caste": "nous", "reward": 0.5},
+            {"caste": "copper", "reward": 0.1},
+            {"caste": "gold", "reward": 0.3},
+            {"caste": "silver", "reward": 0.2},
+        ]
+        ordered = mb.order_rows_lowest_caste_first(rows)
+        self.assertEqual([r["caste"] for r in ordered], ["copper", "silver", "gold", "nous"])
+        df = mb.build_polars_state_frame(rows)
+        self.assertEqual(df["caste"].to_list(), ["copper", "silver", "gold", "nous"])
+
+        # Deterministic seasonal weather manifold (Flood=0, Growth=1, Dust=2, Chill=3)
+        s0, r0, t0, idx0 = mb.weather_manifold(0)
+        s2, r2, t2, idx2 = mb.weather_manifold(800)
+        self.assertEqual((idx0, idx2), (0, 2))
+        self.assertGreater(r0, r2)
+        self.assertEqual(mb.weather_manifold(0), mb.weather_manifold(1600))
+
+        net = ss.SpawnSubnetwork(seed=5, caste="silver", lora_rank=2)
+        x = np.ones((4, net.in_dim), dtype=np.float32) * 0.2
+        r = np.array([0.1, 0.2, 0.3, 0.5], dtype=np.float32)
+        with tempfile.NamedTemporaryFile(suffix=".mmap", delete=False) as tf:
+            mpath = tf.name
+        try:
+            out = mb.run_mmap_caste_batch(mpath, x, r, net.w1, net.b1, net.w2, net.b2)
+            self.assertEqual(out.shape, (4, ss.SPAWN_OUTPUT_DIM))
+            self.assertTrue(np.all(np.isfinite(out)))
+            out_n = mb.run_mmap_caste_n_steps(
+                mpath, 5, x, r, net.w1, net.b1, net.w2, net.b2, lr=0.01
+            )
+            self.assertEqual(out_n.shape, (4, ss.SPAWN_OUTPUT_DIM))
+            self.assertTrue(np.all(np.isfinite(out_n)))
+        finally:
+            if os.path.exists(mpath):
+                os.unlink(mpath)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -132,6 +132,18 @@ class MawDesires:
     facet_weights: np.ndarray = field(default_factory=_default_facet_labor_matrix)
     quotas: Dict[str, int] = field(default_factory=dict)
     resource_utility: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    realized_productivity: Dict[str, float] = field(default_factory=dict)
+
+    def record_realized_delivery(self, role: str, delivered_value: float, steps_elapsed: int = 1) -> None:
+        """Feed realized value/(travel+work time) back into labor_bias (Codex #4E)."""
+        if role not in LABOR_ROLES or delivered_value <= 0:
+            return
+        rate = float(delivered_value) / max(1, int(steps_elapsed))
+        prev = float(self.realized_productivity.get(role, rate))
+        ema = 0.8 * prev + 0.2 * rate
+        self.realized_productivity[role] = ema
+        idx = LABOR_ROLES.index(role)
+        self.labor_bias[idx] += min(0.8, 0.05 * ema)
 
     def update_resource_desires(self, food: float, wood: float, ore_total: float) -> None:
         """Apply log_phi diminishing returns to colony stockpiles and bias labor."""

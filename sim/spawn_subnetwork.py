@@ -178,6 +178,7 @@ class SpawnSubnetwork:
         self.b1 = np.zeros(self.hidden_dim, dtype=np.float32)
         self.w2 = rng.normal(0.0, 0.25, size=(self.hidden_dim, SPAWN_OUTPUT_DIM)).astype(np.float32)
         self.b2 = np.zeros(SPAWN_OUTPUT_DIM, dtype=np.float32)
+        self.prior_w2 = self.w2.copy()
         self.lr = float(lr)
 
     def param_count(self) -> int:
@@ -210,7 +211,14 @@ class SpawnSubnetwork:
         return np.clip(np.nan_to_num(x, nan=0.0, posinf=5.0, neginf=-5.0), -5.0, 5.0)
 
     def forward(self, x: np.ndarray, state: Optional[AppendageState] = None) -> np.ndarray:
-        x_clean = np.clip(np.nan_to_num(x[: self.in_dim], nan=0.0, posinf=5.0, neginf=-5.0), -5.0, 5.0)
+        raw = np.nan_to_num(np.asarray(x, dtype=np.float32), nan=0.0, posinf=5.0, neginf=-5.0)
+        if raw.shape[0] > self.in_dim:
+            x_proj = raw[: self.in_dim].copy()
+            for idx in range(self.in_dim, raw.shape[0]):
+                x_proj[idx % self.in_dim] += raw[idx]
+        else:
+            x_proj = raw[: self.in_dim]
+        x_clean = np.clip(x_proj, -5.0, 5.0)
         h = np.tanh(x_clean @ self.w1 + self.b1)
         logits = h @ self.w2 + self.b2
         if state is not None and self.lora_rank > 0:
@@ -246,13 +254,22 @@ class SpawnSubnetwork:
         return self.w1.copy(), self.b1.copy(), self.w2.copy(), self.b2.copy()
 
     def set_weights(self, weights: Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]) -> None:
-        """Load weights (shape-checked) from GA prior."""
+        """Load weights (shape-checked) from GA prior; raises ValueError on shape mismatch."""
         w1, b1, w2, b2 = weights
-        if w1.shape == self.w1.shape and w2.shape == self.w2.shape:
-            self.w1 = w1.astype(np.float32, copy=True)
-            self.b1 = b1.astype(np.float32, copy=True)
-            self.w2 = w2.astype(np.float32, copy=True)
-            self.b2 = b2.astype(np.float32, copy=True)
+        if (
+            w1.shape != self.w1.shape
+            or b1.shape != self.b1.shape
+            or w2.shape != self.w2.shape
+            or b2.shape != self.b2.shape
+        ):
+            raise ValueError(
+                f"weight shape mismatch: got {(w1.shape, b1.shape, w2.shape, b2.shape)}, "
+                f"expected {(self.w1.shape, self.b1.shape, self.w2.shape, self.b2.shape)}"
+            )
+        self.w1 = w1.astype(np.float32, copy=True)
+        self.b1 = b1.astype(np.float32, copy=True)
+        self.w2 = w2.astype(np.float32, copy=True)
+        self.b2 = b2.astype(np.float32, copy=True)
 
     @classmethod
     def mutate_from_parents(
@@ -261,21 +278,37 @@ class SpawnSubnetwork:
         p2: Optional["SpawnSubnetwork"] = None,
         rng: Optional[np.random.Generator] = None,
         rate: float = 0.08,
+        inheritance_fraction: float = 1.0,
     ) -> "SpawnSubnetwork":
-        """Cross-generation GA inheritance + Gaussian mutation of Spawn priors."""
-        child = cls(seed=17, hidden_dim=p1.b1.shape[0], lr=p1.lr)
+        """Cross-generation GA inheritance + controlled cultural/Lamarckian delta + mutation."""
+        caste_arg = p1.caste if p1.caste in CASTE_PARAM_BINS else None
+        child = cls(
+            seed=17,
+            hidden_dim=p1.b1.shape[0],
+            lr=p1.lr,
+            caste=caste_arg,
+            param_budget=p1.param_count() if caste_arg is not None else None,
+            lora_rank=p1.lora_rank,
+        )
         g = rng if rng is not None else np.random.default_rng(17)
         w1, b1, w2, b2 = p1.get_weights()
-        if p2 is not None and p2.w1.shape == w1.shape:
+        frac = max(0.0, min(1.0, float(inheritance_fraction)))
+        prior_w2 = getattr(p1, "prior_w2", w2)
+        w2 = prior_w2 + frac * (w2 - prior_w2)
+        if p2 is not None and p2.w1.shape == w1.shape and p2.w2.shape == w2.shape:
             pw1, pb1, pw2, pb2 = p2.get_weights()
+            p2_prior = getattr(p2, "prior_w2", pw2)
+            pw2 = p2_prior + frac * (pw2 - p2_prior)
             alpha = 0.5
             w1 = alpha * w1 + (1.0 - alpha) * pw1
             b1 = alpha * b1 + (1.0 - alpha) * pb1
             w2 = alpha * w2 + (1.0 - alpha) * pw2
             b2 = alpha * b2 + (1.0 - alpha) * pb2
-        w1 = np.clip(w1 + g.normal(0.0, rate, size=w1.shape), -2.5, 2.5)
-        w2 = np.clip(w2 + g.normal(0.0, rate, size=w2.shape), -2.5, 2.5)
+        if rate > 0.0:
+            w1 = np.clip(w1 + g.normal(0.0, rate, size=w1.shape), -2.5, 2.5)
+            w2 = np.clip(w2 + g.normal(0.0, rate, size=w2.shape), -2.5, 2.5)
         child.set_weights((w1, b1, w2, b2))
+        child.prior_w2 = child.w2.copy()
         return child
 
 
@@ -315,12 +348,6 @@ class MawNoosphereNet:
         return np.tanh(np.tanh(x @ self.w1 + self.b1) @ self.w2 + self.b2)
 
 
-try:
-    import _native as _rust_sim  # optional rust_sim cdylib (T27)
-except ImportError:
-    _rust_sim = None
-
-
 def batch_forward_caste(
     x_batch: np.ndarray,
     w1: np.ndarray,
@@ -328,11 +355,8 @@ def batch_forward_caste(
     w2: np.ndarray,
     b2: np.ndarray,
 ) -> np.ndarray:
-    """Batched forward pass over stacked 32-aligned caste tensors (Rust if built, else NumPy)."""
+    """Batched forward pass over stacked 32-aligned caste tensors (NumPy BLAS)."""
     xb = np.asarray(x_batch, dtype=np.float32)
-    if _rust_sim is not None and hasattr(_rust_sim, "batch_caste_forward"):
-        res = _rust_sim.batch_caste_forward(xb.tolist(), w1.tolist(), b1.tolist(), w2.tolist(), b2.tolist())
-        return np.asarray(res, dtype=np.float32)
     return np.tanh(np.tanh(xb @ w1 + b1) @ w2 + b2)
 
 

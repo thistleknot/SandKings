@@ -25,7 +25,8 @@ def _colony_row(sim, colony, diplomacy) -> Dict[str, Any]:
     """A compact, JSON-safe snapshot of one colony (pure read, getattr-guarded for pre-feature pickles)."""
     epithet = ""
     try:
-        epithet = sim._house_epithets().get(sim._house_name(colony), "")
+        if getattr(colony, "house", ""):
+            epithet = sim._house_epithets().get(sim._house_name(colony), "")
     except Exception:
         epithet = ""
     wt = diplomacy.war_target.get(colony.colony_id) if diplomacy is not None else None

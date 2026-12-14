@@ -63,7 +63,8 @@ class TestBrainsMawDf(unittest.TestCase):
         respawned = sim._colony_by_id(2)
         self.assertIsNotNone(respawned)
         self.assertTrue(hasattr(respawned.genome, "eigen_4d"))
-        self.assertIn(2, getattr(sim, "_spawn_subnetworks", {}))
+        nets = getattr(sim, "_spawn_subnetworks", {})
+        self.assertTrue(any(k == 2 or (isinstance(k, tuple) and k[0] == 2) for k in nets))
 
     def test_maw_flavor_venom_and_50_cap(self):
         sk.BRAINS_MAW_ENABLED = True
@@ -78,6 +79,28 @@ class TestBrainsMawDf(unittest.TestCase):
         u0.facets = None
         f0 = sim._ensure_unit_facets(u0)
         self.assertIn("VENOM_SECRET", f0.feats)
+
+    def test_logistics_inheritance_fraction_and_cultural_transfer(self):
+        import labor_optimizer as lo
+        import spawn_subnetwork as ss
+
+        desires = lo.MawDesires(colony_id=0)
+        before_bias = float(desires.labor_bias[lo.LABOR_ROLES.index("mining")])
+        desires.record_realized_delivery("mining", 4.0, steps_elapsed=2)
+        self.assertGreater(float(desires.labor_bias[lo.LABOR_ROLES.index("mining")]), before_bias)
+        self.assertIn("mining", desires.realized_productivity)
+
+        p1 = ss.SpawnSubnetwork(seed=7, caste="copper")
+        p1.w2 = p1.w2 + 0.4
+        c_pure = ss.SpawnSubnetwork.mutate_from_parents(p1, rate=0.0, inheritance_fraction=0.0)
+        c_full = ss.SpawnSubnetwork.mutate_from_parents(p1, rate=0.0, inheritance_fraction=1.0)
+        self.assertTrue(np.allclose(c_pure.w2, p1.prior_w2))
+        self.assertTrue(np.allclose(c_full.w2, p1.w2))
+
+        sk.TONGUE_ENABLED = True
+        sim = sk.SandKingsSimulation(width=32, height=28, depth=12, num_colonies=2)
+        xp = sim._cultural_tech_transfer(sim.colonies[0], sim.colonies[1], "masonry")
+        self.assertGreater(xp, 0.0)
 
 
 if __name__ == "__main__":

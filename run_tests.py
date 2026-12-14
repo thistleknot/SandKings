@@ -27,6 +27,7 @@ import io
 import os
 import random
 import sys
+import threading
 import traceback
 import unittest
 
@@ -75,11 +76,17 @@ def _reset_gates():
     fol_tongue.FOL_TONGUE_ENABLED = False            # SPEC_FOL_TONGUE: off ⇒ bag-of-words Tongue (byte-identical)
     import neural_hive
     neural_hive.LEARNED_BASIS_ENABLED = False
+    for th in threading.enumerate():
+        if type(th).__name__ == "CasterThread" and hasattr(th, "stop"):
+            th.stop()
 
 
 def _seed():
     random.seed(0)
     np.random.seed(0)
+    tmod = sys.modules.get("torch")
+    if tmod is not None:
+        tmod.manual_seed(0)
 
 
 def run_suite(path):
@@ -98,8 +105,14 @@ def run_suite(path):
         suite = unittest.TestSuite()
         loader = unittest.TestLoader()
         for case in cases:
-            suite.addTests(loader.loadTestsFromTestCase(case))
-        result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
+            for name in loader.getTestCaseNames(case):
+                suite.addTest(case(name))
+        _reset_gates()
+        _seed()
+        try:
+            result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
+        finally:
+            _reset_gates()
         if not result.wasSuccessful():
             bits = []
             for kind, items in (("FAIL", result.failures), ("ERROR", result.errors)):
@@ -112,8 +125,12 @@ def run_suite(path):
     fns = [obj for name, obj in inspect.getmembers(mod, inspect.isfunction)
            if name.startswith("test_") and obj.__module__ == stem]
     for fn in fns:
+        _reset_gates()
         _seed()
-        fn()
+        try:
+            fn()
+        finally:
+            _reset_gates()
 
     if not cases and not fns:
         return False, "no tests found"
@@ -121,10 +138,19 @@ def run_suite(path):
 
 
 def main():
-    argv_filter = sys.argv[1] if len(sys.argv) > 1 else None
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    flags = {a for a in sys.argv[1:] if a.startswith("--")}
+    argv_filter = args[0] if args else None
     files = sorted(f for f in os.listdir(TESTS)
                    if f.startswith("test_") and f.endswith(".py")
                    and (argv_filter is None or argv_filter in f))
+    if not files:
+        print(f"FAIL: no test suites matched filter {argv_filter!r}")
+        sys.exit(1)
+    if "--reverse" in flags:
+        files.reverse()
+    elif "--shuffle" in flags:
+        random.Random(0).shuffle(files)
     npass = nfail = 0
     for f in files:
         _reset_gates()
