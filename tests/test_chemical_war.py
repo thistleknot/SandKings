@@ -72,18 +72,22 @@ def test_siege_house_lobs_poison_shell():
     if not HAVE:
         return _skip()
     sim = _sim()
-    sandkings.EFFECTS_ENABLED = True   # so the visible shell is spawned
-    attacker, target = sim.colonies[0], sim.colonies[1]
-    # place the two maws in range and give the attacker the siege tech + a war target
-    ax, ay, az = attacker.maw.position
-    target.maw.position = (min(ax + 5, sim.world.dimensions[0] - 2), ay, az)
-    attacker.techs = set(getattr(attacker, 'techs', set())) | {'catapult'}
-    sim._diplomacy().war_target[attacker.colony_id] = target.colony_id
-    sim.step_count = POISON_RELOAD           # % POISON_RELOAD == 0 and truthy
-    sim.effects = []; sim.poison = {}
-    sim._poison_bomb_tick()
-    assert any(e['kind'] == 'shot' for e in sim._effects()), "a visible poison shell arcs across the board"
-    assert sim._poison(), "a poison cloud blooms at the target maw"
+    prev = sandkings.EFFECTS_ENABLED
+    try:
+        sandkings.EFFECTS_ENABLED = True   # so the visible shell is spawned
+        attacker, target = sim.colonies[0], sim.colonies[1]
+        # place the two maws in range and give the attacker the siege tech + a war target
+        ax, ay, az = attacker.maw.position
+        target.maw.position = (min(ax + 5, sim.world.dimensions[0] - 2), ay, az)
+        attacker.techs = set(getattr(attacker, 'techs', set())) | {'catapult'}
+        sim._diplomacy().war_target[attacker.colony_id] = target.colony_id
+        sim.step_count = POISON_RELOAD           # % POISON_RELOAD == 0 and truthy
+        sim.effects = []; sim.poison = {}
+        sim._poison_bomb_tick()
+        assert any(e['kind'] == 'shot' for e in sim._effects()), "a visible poison shell arcs across the board"
+        assert sim._poison(), "a poison cloud blooms at the target maw"
+    finally:
+        sandkings.EFFECTS_ENABLED = prev
 
 
 def test_gate_off_no_poison_in_step():

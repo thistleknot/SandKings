@@ -9,6 +9,7 @@ missing CSP header, and any code-exec/network import sneaking in.
 import ast
 import os
 import random
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sim"))
@@ -56,10 +57,17 @@ def test_build_state_is_pure_and_shaped():
 
 
 def test_frame_png_renders_without_pygame():
-    assert "pygame" not in sys.modules, "dashboard must import pygame-free"
-    png = render_frame_png(make_sim(), scale=320)
-    assert png[:8] == b"\x89PNG\r\n\x1a\n", "a valid PNG signature"
-    assert len(png) > 100
+    # A fresh interpreter: other test modules may already have imported pygame here.
+    code = (
+        "import sys, test_dashboard as t\n"
+        "png = t.render_frame_png(t.make_sim(), scale=320)\n"
+        "assert 'pygame' not in sys.modules, 'dashboard must import pygame-free'\n"
+        "assert png[:8] == bytes([137, 80, 78, 71, 13, 10, 26, 10]), 'a valid PNG signature'\n"
+        "assert len(png) > 100\n"
+    )
+    done = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True,
+                          cwd=os.path.dirname(os.path.abspath(__file__)))
+    assert done.returncode == 0, done.stderr
 
 
 def test_state_endpoint_and_csp_header():

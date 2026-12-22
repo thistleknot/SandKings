@@ -580,7 +580,7 @@ class TongueSystem:
     def fol_utterance(self, colony_id: int, hidden) -> str:
         """SPEC_FOL_TONGUE: the colony's FOL-shaped reply — the decoded fact its mind is most positioned to 'say'
         right now. Scores stored triplets by the J-lens activation of their predicate slot (the head's Jacobian on
-        the hidden), renders the top one as `predicate(subject, object) [observed|inferred]`. '' if unavailable."""
+        the hidden), renders the top one with a text-extraction provenance tag. '' if unavailable."""
         import fol_tongue as _fol
         store = self._fol_store
         if store is None or self.head is None or len(store.rows) == 0:

@@ -111,6 +111,7 @@ SLOT_SCRUB_SURFACES = (
     ("castrum_ring_bonus", "colony", "active_play_ring_bonus", 0, "SPEC_CASTRUM_PLAYS"),
     ("maw_brain_state",    "colony", "maw_brain_state", None, "SPEC_MAW_BRAINS_DF"),
     ("maw_desires",        "colony", "maw_desires", None, "SPEC_MAW_BRAINS_DF"),
+    ("maw_working_memory", "colony", "maw_working_memory", None, "SPEC_MAW_BRAINS_DF"),
     ("terrain_jobs",       "colony", "terrain_jobs", None, "SPEC_MAW_BRAINS_DF"),
     ("labor_assignments",  "colony", "labor_assignments", None, "SPEC_MAW_BRAINS_DF"),
     ("brood_organs",       "colony", "brood_organs", None, "SPEC_MAW_BRAINS_DF"),
@@ -123,6 +124,8 @@ SLOT_SCRUB_SURFACES = (
     ("prosperous_since",   "colony", "prosperous_since", -1, "SPEC_KEEPER"),
     ("spawn_subnetworks",  "sim",    None, None, "SPEC_MAW_BRAINS_DF"),
     ("work_pheromones",    "sim",    None, None, "SPEC_MAW_BRAINS_DF"),
+    ("colony_knowledge",   "sim",    None, None, "SPEC_POLITICS"),
+    ("gift_decisions",     "sim",    None, None, "SPEC_POLITICS"),   # history is kept; envoys of cid close as 'lost'
 )
 # Per-colony attribute names a slot scrub deliberately preserves — either (a) refounding replaces the
 # Colony object wholesale via _respawn_colony, so these never leak through the founding path, or (b) the
@@ -591,6 +594,20 @@ BRAINS_MAW_ENABLED = False          # module default False (battery byte-identic
 BRAINS_LLM_ENABLED = False          # optional Ollama (qwen3.5-oc:0.8b / embeddinggemma-2:270m)
 BRAINS_WORKSHOPS_ENABLED = False    # Zerg brood-organs + woodcutting/tool bonuses (T10)
 SKIRMISH_TACTICS_ENABLED = False    # Minimal Conway/StarCraft RPG voxel-physics substrate (T18)
+# TheCity follow-on (REQ-031-033, UC-104/105): crop-claim lifecycle, reserve-vs-reputation tribute choice and
+# linked decision history. Module default False (battery byte-identical); explicit CLI opt-in --colony-knowledge.
+COLONY_KNOWLEDGE_ENABLED = False
+KNOWLEDGE_MAX_CLAIMS = 16           # claims retained per holder (oldest evicted first)
+KNOWLEDGE_MAX_EVIDENCE = 32         # distinct evidence records retained per claim (oldest evicted first)
+# MAW adaptation port (REQ-034-036, UC-107). Module defaults False; CLI --maw-working-memory / --maw-motif /
+# --maw-polarity. Working memory and motif act on MawDesires, so they need BRAINS_MAW_ENABLED.
+MAW_WORKING_MEMORY_ENABLED = False
+MAW_MOTIF_ENABLED = False
+MAW_POLARITY_ENABLED = False
+SPAWN_WORKING_MEMORY_ENABLED = False  # REQ-037: each worker holds its own cue
+MAW_CUE_RADIUS = 5                  # enemy unit within this many cells of the maw raises cue A
+MAW_RECALL_RADIUS = 8               # held cue A: unladen workers farther than this walk home
+MAW_CUE_BIAS = 0.5                  # labor bias added for the held cue at a planner tick
 PHI = (1.0 + math.sqrt(5.0)) / 2.0  # golden ratio (~1.618034) for diminishing-returns curves
 BRAINS_START_WORKERS = 6            # DF-style higher starting core when BRAINS_MAW_ENABLED
 BRAINS_UNIT_CAP = 49                # <=50 total per Maw (1 Maw + 49 Spawn/Managers/Priests)
@@ -1829,6 +1846,7 @@ class Colony:
         self._build_rotor = 0          # per-colony spawn counter -> deterministic
         #                                designated-builder slots (NOT the global unit_id)
         self.maw_brain_state = None    # SPEC_MAW_BRAINS_DF: cognitive_brain.Brain
+        self.maw_working_memory = None  # UC-107: working_memory.WorkingMemory
         self.maw_desires = None        # SPEC_MAW_BRAINS_DF: labor_optimizer.MawDesires
         self.terrain_jobs = None       # SPEC_MAW_BRAINS_DF: planned terrain tasks
         self.labor_assignments = None  # SPEC_MAW_BRAINS_DF: unit_id -> labor_role
@@ -3604,12 +3622,15 @@ class SandKingsSimulation:
         for pos in list(crops.keys()):
             x, y, z = pos
             if self.world.voxels[pos] != VoxelType.CROP.value:
+                self._close_trial(pos, 'ripe' if self.world.voxels[pos] == VoxelType.CROP_RIPE.value
+                                  else 'destroyed')
                 del crops[pos]
                 continue
             if (z + 1 < self.world.depth
                     and self.world.voxels[x, y, z + 1] not in
                     (VoxelType.AIR.value, VoxelType.WATER.value)):
                 self.world.voxels[pos] = VoxelType.SAND.value  # buried by drift
+                self._close_trial(pos, 'destroyed')
                 del crops[pos]                                 # (water irrigates, not buries)
                 continue
             oasis = self.in_oasis(x, y)
@@ -3618,6 +3639,7 @@ class SandKingsSimulation:
                     continue
                 if season == 3:      # Chill: the frost takes the young crops
                     self.world.voxels[pos] = VoxelType.SAND.value
+                    self._close_trial(pos, 'frost')
                     del crops[pos]
                     owner = int(self.world.ownership[pos])
                     frost_key = (self.year(), owner)
@@ -3633,7 +3655,127 @@ class SandKingsSimulation:
                 crops[pos] += HYDRO_IRRIG_GROWTH
             if crops[pos] >= ripe_at:
                 self.world.voxels[pos] = VoxelType.CROP_RIPE.value
+                self._close_trial(pos, 'ripe')
                 del crops[pos]
+        self._reconcile_trials()
+
+    # ---- Colony claim lifecycle (REQ-031, UC-105; gated by COLONY_KNOWLEDGE_ENABLED) ----
+
+    def _knowledge(self) -> dict:
+        """Lazy claim state: next trial id, pending trials by plot, per-holder claims.
+
+        Require: COLONY_KNOWLEDGE_ENABLED. Guarantee: an old checkpoint (no attribute) starts empty.
+        Maintain: holders[holder][(season, oasis)][trial_id] -> evidence record; at most
+        KNOWLEDGE_MAX_CLAIMS claims per holder and KNOWLEDGE_MAX_EVIDENCE records per claim,
+        insertion order = age (oldest evicted first). Holder = (colony_id, founded_step).
+        """
+        k = getattr(self, '_colony_knowledge', None)
+        if k is None:
+            k = {'next_id': 0, 'pending': {}, 'holders': {}}
+            self._colony_knowledge = k
+        return k
+
+    @staticmethod
+    def _holder_id(colony: 'Colony') -> Tuple[int, int]:
+        return (colony.colony_id, int(getattr(colony, 'founded_step', 0)))
+
+    def _holder_is_live(self, holder: Tuple[int, int]) -> bool:
+        """True while a colony with this founding identity still occupies its slot (a succession keeps it)."""
+        c = self._colony_by_id(holder[0])
+        return c is not None and int(getattr(c, 'founded_step', 0)) == holder[1]
+
+    def _remember_trial(self, holder: Tuple[int, int], rec: dict) -> bool:
+        """Merge one evidence record into a holder's store by trial id; True when the id was new to the holder.
+
+        A later terminal outcome upgrades a pending copy; a terminal copy is never downgraded. The claim is
+        moved to newest position, then capacity is enforced oldest first.
+        """
+        claims = self._knowledge()['holders'].setdefault(holder, {})
+        key = (rec['season'], rec['oasis'])
+        claim = claims.pop(key, {})
+        have = claim.get(rec['id'])
+        fresh = have is None
+        if fresh:
+            claim[rec['id']] = dict(rec)
+        elif have['outcome'] is None and rec['outcome'] is not None:
+            have['outcome'] = rec['outcome']
+        while len(claim) > KNOWLEDGE_MAX_EVIDENCE:
+            del claim[next(iter(claim))]
+        claims[key] = claim
+        while len(claims) > KNOWLEDGE_MAX_CLAIMS:
+            del claims[next(iter(claims))]
+        return fresh
+
+    def _register_trial(self, colony: 'Colony', pos: Tuple[int, int, int], cost: float) -> None:
+        """A successful sowing registers a pending trial with its actual planting context and seed cost."""
+        if not COLONY_KNOWLEDGE_ENABLED:
+            return
+        k = self._knowledge()
+        if pos in k['pending']:
+            self._close_trial(pos, 'destroyed')       # replaced plot: the earlier trial ends unobserved-ripe
+        tid = k['next_id']
+        k['next_id'] = tid + 1
+        holder = self._holder_id(colony)
+        k['pending'][pos] = (tid, holder)
+        self._remember_trial(holder, {
+            'id': tid, 'season': self.season_index(), 'oasis': bool(self.in_oasis(pos[0], pos[1])),
+            'cost': float(cost), 'step': self.step_count, 'origin': holder, 'outcome': None})
+
+    def _close_trial(self, pos: Tuple[int, int, int], outcome: str) -> None:
+        """Record a real crop transition ('ripe' | 'frost' | 'destroyed') on the founding holder's copy."""
+        if not COLONY_KNOWLEDGE_ENABLED:
+            return
+        entry = self._knowledge()['pending'].pop(pos, None)
+        if entry is None:
+            return
+        tid, holder = entry
+        for claim in self._knowledge()['holders'].get(holder, {}).values():
+            rec = claim.get(tid)
+            if rec is not None and rec['outcome'] is None:
+                rec['outcome'] = outcome
+
+    def _reconcile_trials(self) -> None:
+        """Close pending trials whose crop left the registry by another route; drop trials of retired holders.
+
+        Walks only the pending trials (no world scan). A crop that became CROP_RIPE elsewhere is 'ripe';
+        any other vanished crop is 'destroyed'.
+        """
+        if not COLONY_KNOWLEDGE_ENABLED:
+            return
+        k = self._knowledge()
+        crops = self._crops()
+        for pos, (tid, holder) in list(k['pending'].items()):
+            if not self._holder_is_live(holder):
+                del k['pending'][pos]
+            elif pos not in crops:
+                self._close_trial(pos, 'ripe' if self.world.voxels[pos] == VoxelType.CROP_RIPE.value
+                                  else 'destroyed')
+
+    def _share_claim(self, sender: 'Colony', recipient: 'Colony') -> int:
+        """Copy the sender's newest claim, with its original evidence ids, to the recipient.
+
+        Called only after a physical gift is accepted. Merges by trial id, so a repeated relay adds no
+        duplicate evidence and a later terminal outcome upgrades a pending copy. Returns the number of
+        evidence ids new to the recipient.
+        """
+        if not COLONY_KNOWLEDGE_ENABLED or getattr(self, '_colony_knowledge', None) is None:
+            return 0
+        claims = self._knowledge()['holders'].get(self._holder_id(sender))
+        if not claims:
+            return 0
+        newest = claims[next(reversed(claims))]
+        target = self._holder_id(recipient)
+        return sum(self._remember_trial(target, rec) for rec in list(newest.values()))
+
+    def _retire_holder(self, colony: 'Colony') -> None:
+        """Remove a retired founding identity's claims and pending trials; copies held by others survive."""
+        if not COLONY_KNOWLEDGE_ENABLED or getattr(self, '_colony_knowledge', None) is None:
+            return
+        k = self._knowledge()
+        holder = self._holder_id(colony)
+        k['holders'].pop(holder, None)
+        for pos in [p for p, (_t, h) in k['pending'].items() if h == holder]:
+            del k['pending'][pos]
 
     def _spoil_surface_food(self):
         """Dust-season spoilage of exposed FOOD (T16)."""
@@ -4267,8 +4409,12 @@ class SandKingsSimulation:
                 continue
             if self.world.voxels[px, py, pz] in (VoxelType.SAND.value,
                                                  VoxelType.TILLED.value):
+                owner = int(self.world.ownership[px, py, pz])
                 self.world.voxels[px, py, pz] = VoxelType.CROP.value
                 self._crops()[(px, py, pz)] = 0
+                keeper_owner = self._colony_by_id(owner) if owner >= 0 else None
+                if keeper_owner is not None:   # only a plot a colony owns has an observer; seed cost is 0
+                    self._register_trial(keeper_owner, (px, py, pz), 0.0)
                 planted += 1
         if planted:
             self._log_event("The keeper scatters seeds across the sand")
@@ -7841,6 +7987,7 @@ class SandKingsSimulation:
                     colony.maw.food_stored -= seed_cost
                     self.world.voxels[nx, ny, nz] = VoxelType.CROP.value
                     self._crops()[(nx, ny, nz)] = 0
+                    self._register_trial(colony, (nx, ny, nz), seed_cost)
                     self._practice(colony, 'plow')  # TE7: breaking the soil
                     if BRAINS_WORKSHOPS_ENABLED and getattr(unit, 'facets', None) is not None:
                         unit.facets.practice('farming', 0.03)
@@ -8092,6 +8239,129 @@ class SandKingsSimulation:
                                 " flares again!")
         return target
 
+    def _decisions(self) -> dict:
+        """Lazy gift-decision history: next id, bounded record list, last decline step per pair."""
+        h = getattr(self, '_colony_decisions', None)
+        if h is None:
+            h = {'next_id': 0, 'records': [], 'declined_at': {}, 'pending': {}}
+            self._colony_decisions = h
+        return h
+
+    def _identity_of(self, colony_id: int):
+        """(colony_id, founded_step) of the colony now in a slot, or None for an unknown slot."""
+        c = self._colony_by_id(colony_id)
+        return None if c is None else self._holder_id(c)
+
+    def _label_of(self, colony: 'Colony') -> str:
+        """Display house label WITHOUT founding a missing house (no RNG draw, no mutation)."""
+        from chronicle import house_label
+        if getattr(colony, 'house', ''):
+            return house_label(colony.house, getattr(colony, 'generation', 1))
+        return f"Colony {colony.colony_id}"
+
+    def _close_gift_decision(self, decision_id, outcome: str, delivered=None, trust_delta=None,
+                             trust_edge: str = '') -> bool:
+        """Link a real outcome ('accepted' | 'refused' | 'lost') to its pending record, exactly once.
+
+        Terminal records never change again. Returns False for an unknown/evicted/already-closed id.
+        `delivered` and `trust_delta` stay None (unavailable) when the outcome was not observed.
+        """
+        if decision_id is None:
+            return False
+        rec = self._decisions()['pending'].pop(decision_id, None)
+        if rec is None or rec['outcome'] is not None:
+            return False
+        rec['outcome'], rec['delivered'] = outcome, delivered
+        rec['trust_delta'], rec['trust_edge'] = trust_delta, trust_edge
+        rec['closed_step'] = self.step_count
+        return True
+
+    def _reconcile_gift_decisions(self) -> None:
+        """Mark still-pending decisions 'lost' once their envoy is gone, converted or no longer en route.
+
+        Walks only the pending records. An envoy is live while a unit with its unit_id is still in the
+        SAME sender identity's unit list and carries this decision id with a recipient set.
+        """
+        h = getattr(self, '_colony_decisions', None)
+        if not h or not h['pending']:
+            return
+        for did, rec in list(h['pending'].items()):
+            sender = self._colony_by_id(rec['sender'][0]) if rec['sender'] else None
+            live = False
+            if sender is not None and self._holder_id(sender) == rec['sender']:
+                live = any(u.unit_id == rec['envoy'] and getattr(u, 'gift_to', -1) >= 0
+                           and getattr(u, 'gift_decision', None) == did for u in sender.units)
+            if not live:
+                self._close_gift_decision(did, 'lost')
+
+    def _cancel_stale_gift(self, envoy) -> bool:
+        """Cancel an envoy whose recipient slot now holds a different founding identity (True if cancelled)."""
+        rid = getattr(envoy, 'gift_decision', None)
+        if rid is None:
+            return False
+        rec = self._decisions()['pending'].get(rid)
+        if rec is None or self._identity_of(envoy.gift_to) == rec['recipient']:
+            return False
+        self._close_gift_decision(rid, 'lost')
+        envoy.gift_to, envoy.gift_amount, envoy.gift_kind = -1, 0.0, ""
+        return True
+
+    def _gift_choice(self, colony: 'Colony', recipient_id: int, rel, amount: float) -> dict:
+        """Reserve-versus-reputation choice for an ELIGIBLE food gift (UC-104 steps 2-3).
+
+        With F = food on hand, A = amount, L = clamp(loyalty), T = recipient->sender trust,
+        k = gifts already sent in the current GIFT_WINDOW:
+            benefit = L * clamp(min(GIFT_TRUST_FOOD * 0.5**k, max(0, 100 - T)) / GIFT_TRUST_FOOD)
+            cost    = (1 - L) * clamp(A / F)
+        benefit is the fraction of a fresh gift's trust this gift still buys, and the gift is sent iff benefit > cost. Pure: no mutation, no RNG draw.
+        """
+        from politics import GIFT_TRUST_FOOD, GIFT_WINDOW
+        d = self._diplomacy()
+        food = float(colony.maw.food_stored)
+        loyalty = min(1.0, max(0.0, float(getattr(colony.genome, 'loyalty', 0.5))))
+        trust = float(d.trust(recipient_id, colony.colony_id))
+        k = rel.gifts_in_window if self.step_count - rel.window_start <= GIFT_WINDOW else 0
+        gain = min(GIFT_TRUST_FOOD * 0.5 ** k, max(0.0, 100.0 - trust))
+        benefit = loyalty * min(1.0, max(0.0, gain / GIFT_TRUST_FOOD))
+        cost = (1.0 - loyalty) * min(1.0, max(0.0, amount / food)) if food > 0 else 1.0
+        recipient = self._colony_by_id(recipient_id)
+        return {'step': self.step_count, 'kind': 'food',
+                'sender': self._holder_id(colony), 'recipient': self._identity_of(recipient_id),
+                'sender_house': self._label_of(colony),
+                'recipient_house': self._label_of(recipient) if recipient is not None else f"Colony {recipient_id}",
+                'food': food, 'loyalty': loyalty, 'trust': trust, 'expected_gain': gain,
+                'benefit': benefit, 'cost': cost, 'amount': float(amount),
+                'action': 'send' if benefit > cost else 'decline'}
+
+    def _record_gift_decision(self, choice: dict, envoy=None, debit: float = 0.0):
+        """Append an immutable decision record; returns its id, or None when a repeat decline is suppressed.
+
+        A decline is recorded at most once per GIFT_COOLDOWN per (sender, recipient) so the policy cascade
+        cannot flood the bounded history. Oldest records are evicted first beyond chronicle.ROW_CAP.
+        """
+        from chronicle import ROW_CAP
+        from politics import GIFT_COOLDOWN
+        h = self._decisions()
+        pair = (choice['sender'], choice['recipient'])
+        if choice['action'] == 'decline':
+            last = h['declined_at'].get(pair)
+            if last is not None and choice['step'] - last < GIFT_COOLDOWN:
+                return None
+            h['declined_at'][pair] = choice['step']
+        rec = dict(choice, id=h['next_id'], debit=float(debit),
+                   envoy=getattr(envoy, 'unit_id', None),
+                   outcome='declined' if choice['action'] == 'decline' else None,
+                   delivered=None, trust_delta=None)
+        h['next_id'] += 1
+        h['records'].append(rec)
+        if rec['outcome'] is None:
+            h['pending'][rec['id']] = rec
+        if len(h['records']) > ROW_CAP:
+            for old in h['records'][:len(h['records']) - ROW_CAP]:
+                h['pending'].pop(old['id'], None)
+            del h['records'][:len(h['records']) - ROW_CAP]
+        return rec['id']
+
     def _dispatch_gift(self, colony: Colony, recipient_id: int,
                        kind: str = 'food') -> bool:
         """P3: escrow the amount onto a courier worker; visible drama."""
@@ -8114,10 +8384,18 @@ class SandKingsSimulation:
             amount = min(60.0, 0.25 * colony.maw.food_stored)
             if amount < 20.0 or colony.maw.food_stored < amount:
                 return False
+            choice = None
+            if COLONY_KNOWLEDGE_ENABLED:
+                choice = self._gift_choice(colony, recipient_id, rel, amount)
+                if choice['action'] == 'decline':
+                    self._record_gift_decision(choice)      # zero debit; the cascade moves on
+                    return False
             colony.maw.food_stored -= amount  # escrow: committed and at risk
         mx, my, mz = colony.maw.position
         envoy = min(workers, key=lambda u: (abs(u.position[0] - mx)
                                             + abs(u.position[1] - my)))
+        if kind != 'gold' and COLONY_KNOWLEDGE_ENABLED:
+            envoy.gift_decision = self._record_gift_decision(choice, envoy=envoy, debit=amount)
         envoy.gift_amount = amount
         envoy.gift_kind = kind
         envoy.gift_to = recipient_id
@@ -8140,13 +8418,19 @@ class SandKingsSimulation:
         from politics import GIFT_TRUST_FOOD, GIFT_TRUST_GOLD
         d = self._diplomacy()
         recipient = self._colony_by_id(envoy.gift_to)
+        rid = getattr(envoy, 'gift_decision', None)
         if recipient is None or not recipient.is_alive():
+            self._close_gift_decision(rid, 'lost')
             envoy.gift_to, envoy.gift_amount = -1, 0.0
             return
         if d.war_target.get(recipient.colony_id) == sender.colony_id:
             self._log_event(f"Colony {recipient.colony_id} spurns"
                             f" Colony {sender.colony_id}'s envoy!")
+            before = d.trust(sender.colony_id, recipient.colony_id)
             d.rel(sender.colony_id, recipient.colony_id).adjust(-25.0)
+            self._close_gift_decision(rid, 'refused', 0.0,
+                                      d.trust(sender.colony_id, recipient.colony_id) - before,
+                                      'sender->recipient')
             envoy.gift_to, envoy.gift_amount = -1, 0.0
             return
         if envoy.gift_kind == 'gold':
@@ -8159,11 +8443,18 @@ class SandKingsSimulation:
             recipient.maw.food_stored += envoy.gift_amount
         rel = d.rel(sender.colony_id, recipient.colony_id)
         k = max(0, rel.gifts_in_window - 1)
+        before = d.trust(recipient.colony_id, sender.colony_id)
         d.rel(recipient.colony_id, sender.colony_id).adjust(base * (0.5 ** k))
+        self._close_gift_decision(rid, 'accepted', float(envoy.gift_amount) if envoy.gift_kind != 'gold' else 0.0,
+                                  d.trust(recipient.colony_id, sender.colony_id) - before,
+                                  'recipient->sender')
         rel.last_gift_received = self.step_count  # reciprocation clock (theirs)
         d.rel(recipient.colony_id, sender.colony_id).last_gift_received = self.step_count
         self._log_event(f"Colony {recipient.colony_id} accepts"
                         f" Colony {sender.colony_id}'s tribute")
+        self._share_claim(sender, recipient)   # COLONY_KNOWLEDGE: only a delivered gift carries knowledge
+        if MAW_MOTIF_ENABLED:
+            self._share_motif(sender, recipient)
         envoy.gift_to, envoy.gift_amount, envoy.gift_kind = -1, 0.0, ""
 
     def _betray(self, colony: Colony, target_id: int):
@@ -8530,8 +8821,11 @@ class SandKingsSimulation:
         for colony in living:
             for unit in colony.units[:]:
                 if getattr(unit, 'gift_to', -1) >= 0:
+                    if COLONY_KNOWLEDGE_ENABLED and self._cancel_stale_gift(unit):
+                        continue          # recipient slot was reused by a different founding identity
                     recipient = self._colony_by_id(unit.gift_to)
                     if recipient is None or not recipient.is_alive():
+                        self._close_gift_decision(getattr(unit, 'gift_decision', None), 'lost')
                         unit.gift_to, unit.gift_amount = -1, 0.0
                         continue
                     mx, my, mz = recipient.maw.position
@@ -8540,6 +8834,8 @@ class SandKingsSimulation:
                         self._deliver_gift(unit, colony)
                     else:
                         self._step_toward(unit, recipient.maw.position, colony)
+        if COLONY_KNOWLEDGE_ENABLED:
+            self._reconcile_gift_decisions()   # envoys that died, converted or vanished -> 'lost' once
 
         # policy cascade on the diplomacy cadence, randomized order
         if self.step_count % DIPLOMACY_INTERVAL == 0:
@@ -9200,6 +9496,7 @@ class SandKingsSimulation:
 
             if MAW_RL_ENABLED and getattr(colony, 'maw_rl', None) is not None:
                 colony.maw_rl.finish_episode(terminal_reward=-1.0)
+            self._retire_holder(colony)       # COLONY_KNOWLEDGE: a fallen house's own claims go with it
 
             # SPEC_SCARCITY_WAR SW3: a besieger sacks the fallen maw's larder before it is lost.
             # Gated -> no-op when off (byte-identical). The colony is confirmed dying here.
@@ -9523,6 +9820,9 @@ class SandKingsSimulation:
             rate = 0.15
             if RAD_MILD <= self.radiation_at(px, py):
                 rate *= RAD_MUTATION_MULT
+            if MAW_POLARITY_ENABLED:
+                fallen = self.colonies[colony_id]
+                rate = self._polarity_rate(rate, self.step_count - int(getattr(fallen, 'founded_step', 0)))
             # EV5/CS: >= 2 survivors -> SEXUAL reproduction. Courtship
             # prefers an ALLIED, near neighbour (a queen accepted into the
             # nest to mate); otherwise the strongest takes the empty nest
@@ -9680,7 +9980,10 @@ class SandKingsSimulation:
             colony.favoritism = 0.0
             colony.agitation = 0.0
         colony.founded_step = self.step_count
+        self._retire_holder(self.colonies[index])   # COLONY_KNOWLEDGE: the replaced founding identity
         self.colonies[index] = colony
+        if COLONY_KNOWLEDGE_ENABLED:
+            self._reconcile_gift_decisions()        # decisions naming the replaced identity are 'lost'
         if BRAINS_MAW_ENABLED and survivors:
             import spawn_subnetwork as ss
             nets = getattr(self, '_spawn_subnetworks', None)
@@ -9981,6 +10284,9 @@ class SandKingsSimulation:
                 if getattr(unit, 'gift_to', -1) == cid:
                     unit.gift_to = -1
 
+        # (24) COLONY_KNOWLEDGE: cid's claims and pending trials (copies held by others survive)
+        self._retire_holder(colony)
+
         # (9,10,11) sim-level per-colony dicts
         if hasattr(self, 'monitors'):        self.monitors.pop(cid, None)
         if hasattr(self, 'learners'):        self.learners.pop(cid, None)
@@ -10062,6 +10368,7 @@ class SandKingsSimulation:
         colony.active_play_posture = None
         colony.active_play_ring_bonus = 0
         colony.maw_brain_state = None
+        colony.maw_working_memory = None
         colony.maw_desires = None
         colony.terrain_jobs = None
         colony.labor_assignments = None
@@ -10086,6 +10393,8 @@ class SandKingsSimulation:
         # so the self-heal paths gated on is_alive() (tribute, tame upkeep, wage suspend-close) treat a
         # dormant slot as gone rather than as a silent zombie that still gets processed each tick.
         colony.maw.alive = False
+        if COLONY_KNOWLEDGE_ENABLED:
+            self._reconcile_gift_decisions()   # (24b) envoys of, or bound for, cid are gone -> 'lost' once
 
         # state + kin cache
         colony.pop_state = POP_DORMANT
@@ -10272,6 +10581,58 @@ class SandKingsSimulation:
                 break
         return jobs
 
+    def _maw_memory_tick(self):
+        """Step each living maw's working memory with this tick's cue (REQ-034, UC-107 BR-001)."""
+        from working_memory import WorkingMemory
+        for colony in self.colonies:
+            if not colony.is_alive():
+                continue
+            if getattr(colony, 'maw_working_memory', None) is None:
+                colony.maw_working_memory = WorkingMemory()
+                colony._maw_food_seen = float(colony.maw.food_stored)
+            mx, my, _ = colony.maw.position
+            hostile = any(abs(u.position[0] - mx) + abs(u.position[1] - my) <= MAW_CUE_RADIUS
+                          for other in self.colonies if other.colony_id != colony.colony_id
+                          for u in other.units)
+            food = float(colony.maw.food_stored)
+            cue = "A" if hostile else "B" if food > getattr(colony, '_maw_food_seen', food) else None
+            colony._maw_food_seen = food
+            colony.maw_working_memory.step(cue)
+
+    def _spawn_memory_tick(self, unit: 'SandKing', colony: 'Colony'):
+        """Step one worker's own working memory with what it sees now (REQ-037, UC-107 BR-003)."""
+        from working_memory import WorkingMemory
+        memory = getattr(unit, 'working_memory', None)
+        if memory is None:
+            memory = unit.working_memory = WorkingMemory()
+        x, y = unit.position[0], unit.position[1]
+        hostile = any(abs(u.position[0] - x) + abs(u.position[1] - y) <= MAW_CUE_RADIUS
+                      for other in self.colonies if other.colony_id != colony.colony_id for u in other.units)
+        memory.step("A" if hostile else "B" if getattr(unit, 'fed_last_tick', False) else None)
+        return memory
+
+    def _share_motif(self, sender: 'Colony', recipient: 'Colony'):
+        """Delivered gift: recipient may blend its labor bias toward the sender's (REQ-035)."""
+        mine = getattr(recipient, 'maw_desires', None)
+        theirs = getattr(sender, 'maw_desires', None)
+        if mine is None or theirs is None:
+            return
+        if random.random() < float(getattr(recipient.genome, 'plasticity', 0.5)):
+            mine.labor_bias[:] = 0.5 * (mine.labor_bias + theirs.labor_bias)
+
+    def _polarity_rate(self, rate: float, lifespan: int) -> float:
+        """Mutation rate from the fallen colony's lifespan (REQ-036, UC-107 BR-002). No RNG."""
+        p = getattr(self, '_maw_polarity', None)
+        if p is None:
+            p = self._maw_polarity = {'best': 0, 'stale': 0}
+        if lifespan > p['best']:
+            p['best'], p['stale'] = lifespan, 0
+            factor = 0.7
+        else:
+            p['stale'] += 1
+            factor = 1.0 + 0.25 * min(p['stale'], 4)
+        return min(0.40, max(0.05, rate * factor))
+
     def _brains_maw_tick(self):
         """Coarse-cadence MAW cognitive brain, Box-Cox labor optimizer, and terrain planner."""
         import cognitive_brain as cb
@@ -10283,6 +10644,8 @@ class SandKingsSimulation:
         else:
             self.work_pheromones *= 0.92
 
+        if MAW_WORKING_MEMORY_ENABLED:
+            self._maw_memory_tick()
         if self.step_count % MAW_BRAIN_INTERVAL != 1:
             return
 
@@ -10334,7 +10697,14 @@ class SandKingsSimulation:
                           else ("mining", "masonry", "woodcutting", "operate_pump", "haul_water", "farming", "foraging", "crafting"))
                     for u in colony.units
                 ]
+                bias = colony.maw_desires.labor_bias.copy()
+                memory = getattr(colony, 'maw_working_memory', None)
+                held = memory.read() if MAW_WORKING_MEMORY_ENABLED and memory is not None else None
+                if held is not None:   # this planner tick only; restored below
+                    role = "combat" if held == "A" else "foraging"
+                    colony.maw_desires.labor_bias[lo.LABOR_ROLES.index(role)] += MAW_CUE_BIAS
                 assign = lo.optimize_labors(facets_list, colony.maw_desires, allowed_roles_per_unit=allowed)
+                colony.maw_desires.labor_bias[:] = bias
                 mapped = {}
                 for idx, role in assign.items():
                     u = colony.units[idx]
@@ -10610,6 +10980,10 @@ class SandKingsSimulation:
                     and self._try_build(unit, colony)):
                 return
 
+            # UC-107 BR-003: the worker's own memory steps every tick, before it acts
+            spawn_memory = (self._spawn_memory_tick(unit, colony)
+                            if SPAWN_WORKING_MEMORY_ENABLED and unit.unit_type == UnitType.WORKER else None)
+
             # (1) Radius-2 grab: wild food +15, ripe crops +40 -> TILLED
             neighbors = self.world.get_neighbors_3d(unit.position, radius=2)
             acted = False
@@ -10690,9 +11064,22 @@ class SandKingsSimulation:
                     acted = True
                     break
 
+            if SPAWN_WORKING_MEMORY_ENABLED:
+                unit.fed_last_tick = acted   # food cue B for the next memory step
+
             # (2) Haul carried ore home
             if not acted:
                 acted = self._haul_step(unit, colony)
+
+            # (2a) UC-107 BR-001: a held hostile cue recalls stray unladen workers
+            if (not acted and (MAW_WORKING_MEMORY_ENABLED or SPAWN_WORKING_MEMORY_ENABLED)
+                    and unit.unit_type == UnitType.WORKER):
+                memory = (spawn_memory if SPAWN_WORKING_MEMORY_ENABLED
+                          else getattr(colony, 'maw_working_memory', None))
+                if not unit.carrying and memory is not None and memory.read() == "A":
+                    mx, my, _ = colony.maw.position
+                    if abs(unit.position[0] - mx) + abs(unit.position[1] - my) > MAW_RECALL_RADIUS:
+                        acted = self._step_toward(unit, colony.maw.position, colony)
 
             # (2b) MAW assigned_labor dispatch before default waterfall (T22)
             if not acted and BRAINS_MAW_ENABLED and getattr(unit, 'facets', None) is not None:
@@ -11504,6 +11891,7 @@ def format_capability_report(args, sim) -> str:
         "SIMULATION",
         f"  Tactical actions     {'active' if SKIRMISH_TACTICS_ENABLED else 'inactive'}",
         f"  Workshop economy     {'active' if BRAINS_WORKSHOPS_ENABLED else 'inactive'}",
+        f"  Colony knowledge     {'active' if COLONY_KNOWLEDGE_ENABLED else 'inactive'}",
     ])
 
 
@@ -11593,6 +11981,17 @@ def main():
                         help='Enable minimal Conway/StarCraft RPG voxel-physics tactical substrate')
     parser.add_argument('--brains-llm', action='store_true',
                         help='Enable optional local Ollama adapter inside cognitive_ml (implies --brains)')
+    parser.add_argument('--colony-knowledge', action='store_true',
+                        help='Enable crop-claim sharing, reserve-vs-reputation tribute choice and linked '
+                        'decision history (REQ-031-033; off by default)')
+    parser.add_argument('--maw-working-memory', action='store_true',
+                        help='MAWs hold the last sustained cue and bias labor by it (REQ-034; needs the MAW brain)')
+    parser.add_argument('--spawn-working-memory', action='store_true',
+                        help='Each worker holds its own enemy cue and walks home on it (REQ-037; needs the MAW brain)')
+    parser.add_argument('--maw-motif', action='store_true',
+                        help='Delivered gifts may carry labor habits to the recipient MAW (REQ-035)')
+    parser.add_argument('--maw-polarity', action='store_true',
+                        help='Lifespan stagnation raises the refounding mutation rate (REQ-036)')
     parser.add_argument('--seed', type=int, default=None,
                         help='Deterministic RNG seed for Python, NumPy, and Torch')
     parser.add_argument('--no-render', action='store_true',
@@ -11628,6 +12027,16 @@ def main():
         globals()['SKIRMISH_TACTICS_ENABLED'] = True
     if getattr(args, 'brains_llm', False):
         globals()['BRAINS_LLM_ENABLED'] = True
+    if getattr(args, 'colony_knowledge', False):
+        globals()['COLONY_KNOWLEDGE_ENABLED'] = True
+    if getattr(args, 'maw_working_memory', False):
+        globals()['MAW_WORKING_MEMORY_ENABLED'] = True
+    if getattr(args, 'spawn_working_memory', False):
+        globals()['SPAWN_WORKING_MEMORY_ENABLED'] = True
+    if getattr(args, 'maw_motif', False):
+        globals()['MAW_MOTIF_ENABLED'] = True
+    if getattr(args, 'maw_polarity', False):
+        globals()['MAW_POLARITY_ENABLED'] = True
 
     # Bound the CPU footprint FIRST — torch/BLAS thread pools otherwise grab every core (the sim is
     # small but oversubscribes). Default 2 keeps the machine responsive; --max-cores 0 lifts the cap.

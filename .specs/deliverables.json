@@ -1,0 +1,228 @@
+{
+  "schema_version": 1,
+  "artifacts": [
+    {
+      "id": "requirements",
+      "kind": "requirements",
+      "path": ".specs/reqs/requirements.md",
+      "sha256": "f13b0b6d466c8db6041f4ec93ebef9968f04ef1365ba9ac98acfd1dc8fd03670",
+      "upstream": [],
+      "covers": [
+        "user_stories"
+      ]
+    },
+    {
+      "id": "decisions",
+      "kind": "decisions",
+      "path": ".specs/reqs/decisions.md",
+      "sha256": "d18794ccf5fa9bd27d42146b016f478d7795add792fb2d9c6e866f6047523984",
+      "upstream": [
+        "requirements"
+      ]
+    },
+    {
+      "id": "UC-001",
+      "kind": "business_use_cases",
+      "path": ".specs/use_cases/business_use_cases/UC-001-terrarium-simulation-and-ecology.md",
+      "sha256": "2bcde0b4f76e0690820d34f4dac1c76ebf5333aa852d6bff5569d7140e66009f",
+      "upstream": [
+        "requirements"
+      ]
+    },
+    {
+      "id": "UC-002",
+      "kind": "business_use_cases",
+      "path": ".specs/use_cases/business_use_cases/UC-002-keeper-interaction-and-breakout-enlightenment.md",
+      "sha256": "848e38627b7b7193491a8e1c122c3a41c930f559e648c92a44d01f5a33863100",
+      "upstream": [
+        "requirements"
+      ]
+    },
+    {
+      "id": "UC-003",
+      "kind": "business_use_cases",
+      "path": ".specs/use_cases/business_use_cases/UC-003-neuroevolution-and-85-15-rl-brain.md",
+      "sha256": "3a6684437ae9d370e06dcae9919b3ecce40343dbcf33369d4d17f867862f7a77",
+      "upstream": [
+        "requirements"
+      ]
+    },
+    {
+      "id": "UC-004",
+      "kind": "business_use_cases",
+      "path": ".specs/use_cases/business_use_cases/UC-004-inter-colony-economy-and-politics.md",
+      "sha256": "9d87887013210812437bcab29cc49be833a7ed5643d51e36f07055f497327ef1",
+      "upstream": [
+        "requirements"
+      ]
+    },
+    {
+      "id": "UC-005",
+      "kind": "business_use_cases",
+      "path": ".specs/use_cases/business_use_cases/UC-005-console-telemetry-and-placebo-gate.md",
+      "sha256": "d782f1979229c96dc2a7709b90a6de8f2127db0d23ce10b95496adaf2cb6d3a6",
+      "upstream": [
+        "requirements"
+      ]
+    },
+    {
+      "id": "entity",
+      "kind": "entity_model",
+      "path": ".specs/model/entity_model/entity_model.md",
+      "sha256": "0f06b32723c0498a94b65a9f1df55225fa6c05839cd7ae24fef3d18269b905ae",
+      "upstream": [
+        "UC-001",
+        "UC-002",
+        "UC-003",
+        "UC-004",
+        "UC-005"
+      ]
+    },
+    {
+      "id": "UC-101",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/UC-101-run-terrarium-ecology.md",
+      "sha256": "ff61ffc255115b1d5becb98b2607825d7baeb5bc7fe345d8a1f488f3bba94d45",
+      "upstream": [
+        "entity"
+      ]
+    },
+    {
+      "id": "UC-102",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/UC-102-intervene-and-escape.md",
+      "sha256": "96e06140c1430ea60d068bdf3b1e58747d994f1833342151363c73b045aeb74b",
+      "upstream": [
+        "entity"
+      ]
+    },
+    {
+      "id": "UC-103",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/UC-103-evolve-and-train-colony-brains.md",
+      "sha256": "de45e228187570bc1f421bd94f04a732ee420c73861631fccd57ba00675bb6d0",
+      "upstream": [
+        "entity"
+      ]
+    },
+    {
+      "id": "UC-104",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/UC-104-resolve-colony-relations.md",
+      "sha256": "d4f7e1400965d4ebe20a7e77d1d45cf43b82ca8f8d1bd17a0f0a2ba4be7eda84",
+      "upstream": [
+        "entity"
+      ]
+    },
+    {
+      "id": "UC-105",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/UC-105-follow-houses-and-communication.md",
+      "sha256": "4b2a946f9e7c0413381fa51fc9f2ae8c8010538feb65d4e2badf69cc7b1ea9a5",
+      "upstream": [
+        "entity"
+      ]
+    },
+    {
+      "id": "UC-106",
+      "kind": "system_use_cases",
+      "path": ".specs/use_cases/system_use_cases/UC-106-inspect-console-and-verify-disabled-features.md",
+      "sha256": "eeb129503e9ef5f4f2edbadadb6f743b492407e41337e70cc9660da029b8f7f1",
+      "upstream": [
+        "entity"
+      ]
+    },
+    {
+      "id": "functional-source",
+      "kind": "uml_source",
+      "path": ".specs/model/diagrams/functional/functional_flow.mmd",
+      "sha256": "93103e975299a429609759907e43d2e5c26335441fba5ba60af43aa103f44c55",
+      "upstream": [
+        "UC-101",
+        "UC-102",
+        "UC-103",
+        "UC-104",
+        "UC-105",
+        "UC-106"
+      ]
+    },
+    {
+      "id": "functional-render",
+      "kind": "uml_render",
+      "path": ".specs/model/diagrams/functional/functional_flow.png",
+      "sha256": "8d881cfc083cc7fcc757847946bec6f555a3c60a5a5f6d57a1464bb393f5de05",
+      "upstream": [
+        "functional-source"
+      ]
+    },
+    {
+      "id": "architecture-source",
+      "kind": "uml_source",
+      "path": ".specs/model/diagrams/architecture/sandkings_architecture.mmd",
+      "sha256": "6c2e948ca48cd74c8e9474d7e18f0ff635d9c3f3b13e8bddaab7ae2eb05cdee0",
+      "upstream": [
+        "UC-101",
+        "UC-102",
+        "UC-103",
+        "UC-104",
+        "UC-105",
+        "UC-106"
+      ]
+    },
+    {
+      "id": "architecture-render",
+      "kind": "uml_render",
+      "path": ".specs/model/diagrams/architecture/sandkings_architecture.png",
+      "sha256": "87a91af2aa935c53834426357c4a1d133628606efa73c49599510cc791e700f0",
+      "upstream": [
+        "architecture-source"
+      ]
+    },
+    {
+      "id": "ecore",
+      "kind": "ecore",
+      "path": ".specs/model/ecore/sandkings.ecore",
+      "sha256": "12ba66f6d1f08345cacd99eef1a716059ce956e245171ec5bee46661881f7fbf",
+      "upstream": [
+        "entity"
+      ]
+    },
+    {
+      "id": "generated",
+      "kind": "generated_classes",
+      "path": ".specs/model/generated/sandkings/sandkings.py",
+      "sha256": "0b208d6cd1a7ae4890b14338a4636b5def3c1b305be77891954f3227606baef8",
+      "upstream": [
+        "ecore"
+      ]
+    },
+    {
+      "id": "tasks",
+      "kind": "tasks",
+      "path": ".specs/tasks/tasks.md",
+      "sha256": "54ffbb9fad60872e5060eddf9dc018607779c4a09d4ab30b58f3133a1bb547540",
+      "upstream": [
+        "generated",
+        "decisions"
+      ]
+    },
+    {
+      "id": "traceability",
+      "kind": "traceability",
+      "path": ".specs/traceability/traceability_matrix.md",
+      "sha256": "2d8e48e7515d71b22f53de1cc99ea7462e50d85570044f352ba3c3b97c6ba09d",
+      "upstream": [
+        "tasks"
+      ]
+    },
+    {
+      "id": "validation",
+      "kind": "validation",
+      "path": ".specs/validation/validation_report.md",
+      "sha256": "4f62399294045cf48c8a32fbf73fe3916c02360716f649b97a88a92f4a6abd4e",
+      "upstream": [
+        "traceability"
+      ]
+    }
+  ]
+}

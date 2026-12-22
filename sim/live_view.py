@@ -631,6 +631,10 @@ def build_hud_entries(sim: SandKingsSimulation, sps: float, paused: bool,
     return entries
 
 
+SAGA_DECISION_LIMIT = 8   # tribute records shown on the screen (the export keeps all)
+SAGA_NAME_WIDTH = 16      # house label clip so the verdict stays inside the 76-column screen line
+
+
 def build_saga_entries(sim: SandKingsSimulation
                        ) -> List[Tuple[str, Tuple[int, int, int]]]:
     """The saga screen (D5): the chronicle rendered as readable history.
@@ -653,6 +657,18 @@ def build_saga_entries(sim: SandKingsSimulation
         season = SEASONS[(step // SEASON_LENGTH) % 4]
         color = event_tint(text) if salience >= 7 else (185, 185, 190)
         entries.append((f" {season:>6}: {text}"[:76], color))
+    from chronicle import decision_records, describe_decision
+    decisions = decision_records(sim)
+    if decisions:                                   # REQ-033: linked tribute choices, outcome beside context
+        entries += [("", HUD_FG), ("-- Tributes weighed --", (150, 150, 160))]
+        tint = {'accepted': (150, 210, 150), 'refused': (210, 150, 150), 'lost': (210, 150, 150)}
+        for rec in decisions[-SAGA_DECISION_LIMIT:]:
+            season = SEASONS[(rec['step'] // SEASON_LENGTH) % 4]
+            head, context, result = describe_decision(rec, name_width=SAGA_NAME_WIDTH)
+            color = tint.get(rec.get('outcome') or '', (185, 185, 190))
+            entries.append((f" {season:>6}: {head}"[:76], color))
+            entries.append((f"         {result}"[:76], color))
+            entries.append((f"         {context}"[:76], (140, 140, 150)))
     entries.append(("", HUD_FG))
     entries.append(("H close   E export saga   M manager", (140, 140, 150)))
     return entries

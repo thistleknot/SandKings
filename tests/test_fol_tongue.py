@@ -106,11 +106,11 @@ def test_load_store_absent_is_none():
 
 
 def test_format_triplet_tag():
-    """Rendering: predicate(subject, object) with the observed/inferred tag from confidence; -1 slot -> '?'."""
+    """Text extraction confidence does not assert a world observation."""
     row = (_VID["colony"], _VID["raids"], _VID["granary"])
-    assert fol_tongue.format_triplet(VOCAB, row, 1.0) == "raids(colony, granary) [observed]"
-    assert fol_tongue.format_triplet(VOCAB, row, 0.5) == "raids(colony, granary) [inferred]"
-    assert fol_tongue.format_triplet(VOCAB, (-1, _VID["raids"], _VID["granary"]), 1.0) == "raids(?, granary) [observed]"
+    assert fol_tongue.format_triplet(VOCAB, row, 1.0) == "raids(colony, granary) [direct-text]"
+    assert fol_tongue.format_triplet(VOCAB, row, 0.5) == "raids(colony, granary) [derived-text]"
+    assert fol_tongue.format_triplet(VOCAB, (-1, _VID["raids"], _VID["granary"]), 1.0) == "raids(?, granary) [direct-text]"
 
 
 def test_wordnet_canonicalizer_exact_path():
@@ -135,10 +135,10 @@ def test_format_triplet_quantified():
     """Increment 2 rendering: ∀x / ∃x on the subject, ¬ on the predicate; the plain form is unchanged (byte-identical
     to Inc 1 when quant defaults)."""
     row = (_VID["colony"], _VID["raids"], _VID["granary"])
-    assert fol_tongue.format_triplet(VOCAB, row, 1.0) == "raids(colony, granary) [observed]"      # default unchanged
-    assert fol_tongue.format_triplet(VOCAB, row, 1.0, fol_tongue.QUANT_FORALL) == "raids(∀x:colony, granary) [observed]"
-    assert fol_tongue.format_triplet(VOCAB, row, 1.0, fol_tongue.QUANT_EXISTS) == "raids(∃x:colony, granary) [observed]"
-    assert fol_tongue.format_triplet(VOCAB, row, 0.5, fol_tongue.NEG_FLAG) == "¬raids(colony, granary) [inferred]"
+    assert fol_tongue.format_triplet(VOCAB, row, 1.0) == "raids(colony, granary) [direct-text]"
+    assert fol_tongue.format_triplet(VOCAB, row, 1.0, fol_tongue.QUANT_FORALL) == "raids(∀x:colony, granary) [direct-text]"
+    assert fol_tongue.format_triplet(VOCAB, row, 1.0, fol_tongue.QUANT_EXISTS) == "raids(∃x:colony, granary) [direct-text]"
+    assert fol_tongue.format_triplet(VOCAB, row, 0.5, fol_tongue.NEG_FLAG) == "¬raids(colony, granary) [derived-text]"
 
 
 def test_store_roundtrip_preserves_quants(tmp_path=None):

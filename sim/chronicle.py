@@ -200,6 +200,44 @@ def saga_rows(rows: List[Tuple[int, str, int]], min_salience: int = 4,
     return picked[-limit:]
 
 
+def describe_decision(rec: dict, name_width: Optional[int] = None) -> Tuple[str, str, str]:
+    """Render one linked tribute record as (headline, context, result) lines (REQ-033, UC-105).
+
+    Reports only recorded facts: the context the colony weighed, the action taken, and the observed
+    outcome. Nothing is inferred about motive; an unobserved outcome or trust change reads as unavailable.
+    `name_width` clips house labels so a screen line keeps its verdict visible.
+    """
+    def clip(name: str) -> str:
+        return name if name_width is None or len(name) <= name_width else name[:name_width - 1] + "~"
+
+    who, whom = clip(rec['sender_house']), clip(rec['recipient_house'])
+    outcome = rec.get('outcome')
+    if rec['action'] == 'decline':
+        head = f"{who} -> {whom}: tribute withheld, 0 spent"
+        result = "result: nothing spent, no envoy sent"
+    else:
+        verdict = {'accepted': 'accepted', 'refused': 'refused',
+                   'lost': 'lost in transit'}.get(outcome or '', 'outcome unavailable')
+        head = f"{who} -> {whom}: sent {rec['debit']:g} food, {verdict}"
+        delta, edge = rec.get('trust_delta'), rec.get('trust_edge') or ''
+        if outcome == 'accepted':
+            result = f"result: delivered {rec['delivered']:g}, trust {delta:+.1f} ({edge})"
+        elif outcome == 'refused':
+            result = f"result: nothing delivered, trust {delta:+.1f} ({edge})"
+        elif outcome == 'lost':
+            result = "result: not delivered; trust change unavailable"
+        else:
+            result = "result: unavailable, no outcome observed yet"
+    context = (f"given: food {rec['food']:.0f}, loyalty {rec['loyalty']:.2f}, trust {rec['trust']:+.0f}, "
+               f"benefit {rec['benefit']:.3f}, cost {rec['cost']:.3f}")
+    return head, context, result
+
+
+def decision_records(sim) -> List[dict]:
+    """The sim's recorded tribute decisions, oldest first; empty for a sim or save that never recorded any."""
+    return list((getattr(sim, '_colony_decisions', None) or {}).get('records', []))
+
+
 def write_saga(sim, path: str) -> int:
     """D11: export the full chronicle as a readable text saga.
 
@@ -223,6 +261,14 @@ def write_saga(sim, path: str) -> int:
             lines += ["", f"-- In the year {year + 1} --"]
         season = SEASONS[(step // SEASON_LENGTH) % 4]
         lines.append(f"  {season:>6}: {text}")
+    decisions = decision_records(sim)
+    if decisions:
+        lines += ["", "The tributes weighed, and what came of each:"]
+        for rec in decisions:
+            season = SEASONS[(rec['step'] // SEASON_LENGTH) % 4]
+            head, context, result = describe_decision(rec)
+            lines += [f"  Year {rec['step'] // YEAR_LENGTH + 1} {season:>6}: {head}",
+                      f"      {context}", f"      {result}"]
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     return len(rows)

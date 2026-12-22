@@ -133,6 +133,96 @@ def test_gift_cooldown_and_diminishing():
     assert not sim._dispatch_gift(giver, recipient.colony_id), "cooldown blocks"
 
 
+def _choice_setup(food, loyalty, trust=0.0, gifts_in_window=0, gate=True):
+    """A giver with one worker, a recipient, and the reserve-vs-reputation gate set (TheCity TC-3)."""
+    import sandkings
+    sandkings.COLONY_KNOWLEDGE_ENABLED = gate
+    sim = make_sim()
+    clear_units(sim)
+    giver, recipient = sim.colonies[0], sim.colonies[1]
+    giver.maw.food_stored = float(food)
+    giver.genome.loyalty = loyalty
+    d = sim._diplomacy()
+    d.rel(recipient.colony_id, giver.colony_id).trust = trust
+    rel = d.rel(giver.colony_id, recipient.colony_id)
+    rel.last_gift_sent = -10 ** 6
+    rel.window_start = sim.step_count
+    rel.gifts_in_window = gifts_in_window
+    mx, my, mz = giver.maw.position
+    worker = SandKing(giver.colony_id, (mx + 1, my, mz), UnitType.WORKER)
+    giver.units.append(worker)
+    return sim, giver, recipient, rel, worker
+
+
+def _gate_off():
+    import sandkings
+    sandkings.COLONY_KNOWLEDGE_ENABLED = False
+
+
+def test_tribute_choice_hungry_declines_wealthy_sends_at_equal_loyalty():
+    # F=80 -> A=20, L=.15, T=0: benefit .15*1=.15 > cost .85*.25=.2125 is False -> decline
+    # F=600 -> A=60: cost .85*.10=.085 < .15 -> send, escrow exactly 60
+    try:
+        sim, giver, recipient, rel, worker = _choice_setup(80, 0.15)
+        choice = sim._gift_choice(giver, recipient.colony_id, rel, 20.0)
+        assert abs(choice['benefit'] - 0.15) < 1e-9 and abs(choice['cost'] - 0.2125) < 1e-9
+        assert not sim._dispatch_gift(giver, recipient.colony_id)
+        assert giver.maw.food_stored == 80.0, "no debit on a declined choice"
+        assert worker.gift_to == -1 and rel.last_gift_sent == -10 ** 6 and rel.gifts_in_window == 0
+        (rec,) = sim._decisions()['records']
+        assert rec['action'] == 'decline' and rec['outcome'] == 'declined' and rec['debit'] == 0.0
+
+        sim, giver, recipient, rel, worker = _choice_setup(600, 0.15)
+        assert sim._dispatch_gift(giver, recipient.colony_id)
+        assert giver.maw.food_stored == 600.0 - 60.0, "exact escrow on dispatch"
+        assert worker.gift_to == recipient.colony_id and rel.gifts_in_window == 1
+        (rec,) = sim._decisions()['records']
+        assert rec['action'] == 'send' and rec['debit'] == 60.0 and rec['envoy'] == worker.unit_id
+    finally:
+        _gate_off()
+
+
+def test_tribute_choice_diverges_by_loyalty_at_equal_need():
+    try:
+        sim, giver, recipient, rel, _w = _choice_setup(80, 0.9)   # .9 > .1*.25=.025
+        assert sim._dispatch_gift(giver, recipient.colony_id) and giver.maw.food_stored == 60.0
+        sim, giver, recipient, rel, _w = _choice_setup(80, 0.1)   # .1 < .9*.25=.225
+        assert not sim._dispatch_gift(giver, recipient.colony_id) and giver.maw.food_stored == 80.0
+    finally:
+        _gate_off()
+
+
+def test_tribute_choice_uses_diminishing_returns_and_trust_headroom():
+    try:
+        sim, giver, recipient, rel, _w = _choice_setup(600, 0.5, gifts_in_window=3)
+        assert sim._gift_choice(giver, recipient.colony_id, rel, 60.0)['expected_gain'] == 12.0 * 0.5 ** 3
+        sim, giver, recipient, rel, _w = _choice_setup(600, 0.5, trust=99.0)
+        assert sim._gift_choice(giver, recipient.colony_id, rel, 60.0)['expected_gain'] == 1.0, \
+            "a recipient already near 100 trust leaves little to buy"
+        assert not sim._dispatch_gift(giver, recipient.colony_id)
+    finally:
+        _gate_off()
+
+
+def test_tribute_choice_gate_off_keeps_legacy_dispatch():
+    sim, giver, recipient, rel, worker = _choice_setup(80, 0.1, gate=False)
+    assert sim._dispatch_gift(giver, recipient.colony_id), "legacy ignores loyalty and need"
+    assert giver.maw.food_stored == 60.0 and not hasattr(sim, '_colony_decisions')
+
+
+def test_repeated_declines_are_recorded_once_per_cooldown():
+    try:
+        sim, giver, recipient, rel, _w = _choice_setup(80, 0.15)
+        for _ in range(5):
+            assert not sim._dispatch_gift(giver, recipient.colony_id)
+        assert len(sim._decisions()['records']) == 1
+        sim.step_count += pol.GIFT_COOLDOWN
+        assert not sim._dispatch_gift(giver, recipient.colony_id)
+        assert len(sim._decisions()['records']) == 2
+    finally:
+        _gate_off()
+
+
 def test_war_target_prefers_rich_hated_weak():
     sim = make_sim(ncol=3)
     clear_units(sim)

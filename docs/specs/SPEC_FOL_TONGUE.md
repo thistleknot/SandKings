@@ -1,5 +1,16 @@
 # SPEC — The FOL Tongue: communication as subject–predicate–object triplets + logic qualifiers
 
+## Current clarification — extraction is not world observation (2026-12-21)
+
+For corpus-derived utterances, `[direct-text]` means the extractor assigned
+confidence at least 1.0, and `[derived-text]` means its confidence was lower.
+These labels describe extraction from text; neither asserts that the colony
+witnessed the claim or that the claim is true. This supersedes the older
+`[observed]` / `[inferred]` descriptions below for text rendering. The stored
+confidence, propositions and gated-off behavior are unchanged. Acceptance:
+direct and derived corpus claims, quantified forms, and missing slots render
+with these labels; the existing FOL and Tongue regression suites pass.
+
 Status: INCREMENT 1 + 2 IMPLEMENTED, baseline-ON (gate `FOL_TONGUE_ENABLED` default False → battery byte-identical;
 entrypoint flips it on iff `fol_triplets.npz` is present, `sandkings.py:10568`). **Increment 2 (2026-07-20):** FOL
 quantifiers + connectives — a per-triplet packed `quant` code carries the subject's ∀/∃ (from its determiner) and a

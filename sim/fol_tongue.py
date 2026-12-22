@@ -6,7 +6,7 @@ via `triplet-extract` (dependency-parse OpenIE), each span canonicalized to a vo
 taxonomy (the same symbolic member SPEC_ENSEMBLE_EMBED already builds). The colony then learns by masking ONE role
 SLOT of a triplet and reconstructing it — a stronger, sparser objective than bag-of-words masking, and cheap
 (3 slots, negative-sampling-friendly). This is the keeper's FOL normalization: predicate = intent/feeling, the
-[observed]/[inferred] tag rides `Triplet.confidence`.
+Text-extraction provenance tags ride `Triplet.confidence`; they do not assert world observation.
 
 Design law (inherited): member tables FROZEN; the offline decode is a one-time build (never a parser in the hot
 loop); gate off ⇒ the bag-of-words Tongue, byte-identical.
@@ -109,7 +109,7 @@ def wordnet_canonicalizer(vocab: List[str]) -> Callable[[str], int]:
 def default_extractor():
     """One reusable OpenIEExtractor with ENTAILMENT OFF — the natural-logic paraphrase explosion is the slow step and
     it only yields low-confidence redundant variants (noise for training). Clause-split stays ON so conjunctions
-    still split into separate triplets (the FOL ∧ the keeper wants). Direct triplets are confidence≈1.0 = [observed].
+    still split into separate triplets (the FOL ∧ the keeper wants). Direct text extractions have confidence≈1.0.
     Reused across a whole corpus build (the library's documented fast path). None if triplet-extract is unavailable."""
     try:
         import triplet_extract as te
@@ -194,13 +194,13 @@ def load_store(path: str = FOL_TRIPLET_PATH) -> Optional[FolTripletStore]:
 def format_triplet(vocab: List[str], row, conf: float, quant: int = QUANT_NONE) -> str:
     """Render one decoded triplet as the keeper's FOL line, now with Increment-2 QUANTIFIERS and NEGATION:
     `∀x. predicate(x, object)` / `∃x. predicate(...)` for a quantified subject, `¬predicate(...)` when negated,
-    and the plain `predicate(subject, object)` otherwise — then `[observed|inferred]`. Missing (-1) slots render as
-    `?`. The tag is [observed] iff a DIRECT parse (confidence == 1.0), else [inferred]. quant defaults to QUANT_NONE
-    so an Inc-1 call renders exactly as before. No authored thresholds."""
+    and the plain `predicate(subject, object)` otherwise. The tag distinguishes
+    direct from derived text extraction; it does not assert world observation
+    or truth. Missing (-1) slots render as `?`."""
     def w(i):
         return vocab[i] if 0 <= int(i) < len(vocab) else "?"
     s, p, o = int(row[0]), int(row[1]), int(row[2])
-    tag = "observed" if float(conf) >= 1.0 else "inferred"
+    tag = "direct-text" if float(conf) >= 1.0 else "derived-text"
     q = int(quant)
     pred = w(p)
     if q & NEG_FLAG:

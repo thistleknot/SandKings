@@ -1,0 +1,14 @@
+flowchart TD
+ UI[Keeper / Console UI<br/>REQ-027–029]
+ EP[Economy and Politics<br/>REQ-014–019]
+ M[Mind: RL + GA<br/>REQ-009–013]
+ W[World and Ecology<br/>REQ-001–008, 021–022]
+ P[Persistence / Placebo Gate<br/>REQ-030]
+ UI -->|interventions| W
+ W -->|observations| UI
+ W -->|encounters| EP
+ EP -->|settlements| W
+ W -->|fitness / observations| M
+ M -->|directives| W
+ W -->|state / comparison inputs| P
+ P -->|history / comparison results| UI

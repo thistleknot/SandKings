@@ -336,6 +336,22 @@ This is the lineage, mapped to the specs and mechanics each one shaped.
   harsh growth curves, a single grandmaster raising an order from nothing (the
   one-city-civ again).
 
+## Agentic Simulations (2026-12)
+
+- **TheCity** (Reddit, shared by the user, 2026-12-21): a village sim where
+  hard world rules govern scarcity and consequence while language models supply
+  bounded decisions and dialogue. Useful patterns for Sand Kings are distinct
+  agent dispositions that affect actions (not just descriptions), conflicting
+  incentives that force meaningful choices, and knowledge treated as a social
+  process: observations become hypotheses, claims spread, tests can confirm or
+  reject them, and ideas can be forgotten. TheCity also separates fast
+  decision-making from slower language generation and falls back to deterministic
+  rules when generation is slow. For this project, these are reference patterns,
+  not a proposal to add human villagers or an LLM dependency: compare them with
+  the existing evolvable colony policies, codex lessons, FOL propositions,
+  resource constraints, and placebo-gated design before promoting any mechanic.
+  Source: https://www.reddit.com/r/LocalLLM/comments/1yqhkpm/i_built_a_medieval_village_where_130_ai_agents/
+
 ## Biomimicry as the Efficiency Engine
 
 - **Ant nestmate recognition (cuticular-hydrocarbon signatures)** + **stigmergy (Grassé)**: the antenna model for
